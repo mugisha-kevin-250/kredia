@@ -13,7 +13,7 @@ function App(){
  const [staffForm,setStaffForm]=useState({name:'',email:'',password:'',phone:''});
  useEffect(()=>{request('/auth/me').then(d=>setUser(d.user)).catch(()=>{});const h=e=>{e.preventDefault();setInstallPrompt(e)};window.addEventListener('beforeinstallprompt',h);return()=>window.removeEventListener('beforeinstallprompt',h)},[]);
  const installed=typeof window!=='undefined'&&(window.matchMedia?.('(display-mode: standalone)').matches||window.navigator.standalone===true);
- useEffect(()=>{if(!user){setDeviceLockReady(true);setDeviceUnlocked(true);return}if(!installed){setDeviceLockReady(true);setDeviceUnlocked(true);return}const key='kredia-device-lock-v1:'+user.id;const saved=localStorage.getItem(key);setDeviceLockReady(true);setDeviceUnlocked(!saved)},[user,installed]);
+ useEffect(()=>{if(!user){setDeviceLockReady(true);setDeviceUnlocked(true);return}if(!installed){setDeviceLockReady(true);setDeviceUnlocked(true);return}const key='kredia-device-lock-v1:'+user.id;const saved=localStorage.getItem(key);setDeviceLockReady(true);setDeviceUnlocked(false)},[user,installed]);
  useEffect(()=>{if(!user||!installed)return;const onVisible=()=>{if(document.visibilityState==='visible')setDeviceUnlocked(false)};document.addEventListener('visibilitychange',onVisible);return()=>document.removeEventListener('visibilitychange',onVisible)},[user,installed]);
  async function installKredia(){if(installPrompt){await installPrompt.prompt();setInstallPrompt(null)}else{setError('To install on iPhone/iPad, use Share → Add to Home Screen. On Android, open your browser menu and choose Install app or Add to Home screen.')}}
  function startSignup(){setShowInstallStep(true);setShowAuth(false);setAuthMode('register');setError('')}
