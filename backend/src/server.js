@@ -128,6 +128,19 @@ app.get('/api/staff/users', auth, roles('staff','manager'), async (_req, res) =>
   const list = await users().find({}, { projection: { passwordHash: 0 } }).sort({ createdAt: -1 }).limit(500).toArray();
   res.json({ users: list.map(cleanUser) });
 });
+app.post('/api/staff/users', auth, roles('manager'), async (req, res) => {
+  const { name, email, password, phone } = req.body || {};
+  if (!name?.trim() || !/^\\S+@\\S+\\.\\S+$/.test(email || '') || (password || '').length < 12) {
+    return res.status(400).json({ error: 'Enter a name, valid email and a staff password of at least 12 characters.' });
+  }
+  const normalized = email.toLowerCase().trim();
+  if (await users().findOne({ email: normalized })) return res.status(409).json({ error: 'An account with this email already exists.' });
+  const staffUser = { name: name.trim(), email: normalized, phone: String(phone || '').slice(0, 30), role: 'staff', passwordHash: await bcrypt.hash(password, 12), createdAt: new Date(), createdBy: req.user.email };
+  const result = await users().insertOne(staffUser);
+  await audit(await currentUser(req), 'staff.created', 'user', result.insertedId, { email: normalized });
+  res.status(201).json({ user: cleanUser({ ...staffUser, _id: result.insertedId }) });
+});
+
 app.get('/api/staff/audit', auth, roles('manager'), async (_req, res) => {
   const list = await audits().find({}).sort({ createdAt: -1 }).limit(250).toArray();
   res.json({ logs: list.map(a => ({ ...a, id: a._id.toString(), _id: undefined })) });
