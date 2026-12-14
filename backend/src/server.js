@@ -18,7 +18,7 @@ const allowedOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 
 let db;
 let client;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 }, fileFilter: (_req, file, cb) => {
-  const ok = ['application/pdf','image/jpeg','image/png','image/webp'].includes(file.mimetype);
+  const ok = ['application/pdf','image/jpeg','image/png','image/webp','image/gif'].includes(file.mimetype);
   cb(ok ? null : new Error('Only PDF, JPG, PNG and WEBP files are accepted.'), ok);
 }});
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
