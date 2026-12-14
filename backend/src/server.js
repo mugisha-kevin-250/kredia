@@ -374,7 +374,7 @@ app.get('/api/staff/users', auth, roles('staff','manager'), async (_req, res) =>
 });
 app.post('/api/staff/users', auth, roles('manager'), async (req, res) => {
   const { name, email, password, phone } = req.body || {};
-  if (!name?.trim() || !/^\\S+@\\S+\\.\\S+$/.test(email || '') || (password || '').length < 12) {
+  if (!name?.trim() || !/^\S+@\S+\.\S+$/.test(email || '') || (password || '').length < 12) {
     return res.status(400).json({ error: 'Enter a name, valid email and a staff password of at least 12 characters.' });
   }
   const normalized = email.toLowerCase().trim();
