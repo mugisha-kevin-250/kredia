@@ -15,7 +15,7 @@ const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET;
 const allowedOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 'http://localhost:5173').split(',').map(s => s.trim());
 let db;
-const client = new MongoClient(process.env.MONGODB_URI || '');
+let client;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 }, fileFilter: (_req, file, cb) => {
   const ok = ['application/pdf','image/jpeg','image/png','image/webp'].includes(file.mimetype);
   cb(ok ? null : new Error('Only PDF, JPG, PNG and WEBP files are accepted.'), ok);
@@ -45,7 +45,11 @@ function session(res, user) {
   const token = jwt.sign({ id: user._id.toString(), role: user.role, email: user.email }, JWT_SECRET, { expiresIn: '12h' });
   res.cookie('kredia_session', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', maxAge: 12 * 60 * 60 * 1000 });
 }
-app.get('/api/health', (_req, res) => res.json({ status: 'ok', service: 'Kredia API', database: db ? 'connected' : 'disconnected' }));
+app.get('/api/health', (_req, res) => res.status(200).json({ status: 'ok', service: 'Kredia API', database: db ? 'connected' : 'not_configured', integrations: { gemini: Boolean(process.env.GEMINI_API_KEY) } }));
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health' || db) return next();
+  return res.status(503).json({ error: 'Kredia database is not connected. Configure MONGODB_URI in the backend environment.' });
+});
 
 app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, limit: 8 }), async (req, res) => {
   const { name, email, password, phone } = req.body || {};
@@ -144,7 +148,8 @@ app.post('/api/ai/chat', auth, rateLimit({ windowMs: 60 * 1000, limit: 12 }), as
 app.use((err, _req, res, _next) => { console.error(err.message); res.status(err instanceof multer.MulterError ? 400 : 500).json({ error: err.message || 'Unexpected server error.' }); });
 async function start() {
   if (!JWT_SECRET || JWT_SECRET.length < 32) throw new Error('JWT_SECRET must contain at least 32 characters.');
-  if (process.env.MONGODB_URI) {
+  if (process.env.MONGODB_URI?.startsWith('mongodb://') || process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
+    client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect(); db = client.db(process.env.DB_NAME || 'kredia');
     await users().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 });
     if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
@@ -152,7 +157,7 @@ async function start() {
       if (!await users().findOne({ email })) await users().insertOne({ name: 'Kredia Manager', email, role: 'manager', passwordHash: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12), createdAt: new Date() });
     }
     console.log('MongoDB connected.');
-  } else console.warn('MONGODB_URI is missing; API will not accept database operations.');
+  } else console.warn('MONGODB_URI is missing or invalid; API will start in setup mode and database routes will return HTTP 503.');
   app.listen(PORT, () => console.log(`Kredia API listening on ${PORT}`));
 }
 start().catch(err => { console.error(err); process.exit(1); });
