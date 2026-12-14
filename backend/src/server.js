@@ -162,6 +162,18 @@ app.patch('/api/loans/:id/terms', auth, roles('manager'), async (req, res) => {
   res.json({ loan: result });
 });
 
+app.patch('/api/loans/:id/terms', auth, roles('manager'), async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
+  const rate = Number(req.body?.annualInterestRate), term = Number(req.body?.termMonths);
+  if (!Number.isFinite(rate) || rate < 0 || rate > 100 || !Number.isInteger(term) || term < 1 || term > 60) return res.status(400).json({ error: 'Enter a valid annual interest rate (0–100%) and repayment period (1–60 months).' });
+  const existing = await loans().findOne({ _id: new ObjectId(req.params.id) });
+  if (!existing) return res.status(404).json({ error: 'Loan not found.' });
+  const update = { annualInterestRate: rate, termMonths: term, termsSetBy: req.user.email, termsSetAt: new Date(), updatedAt: new Date() };
+  const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: update }, { returnDocument: 'after' });
+  await audit(await currentUser(req), 'loan.terms_set', 'loan', req.params.id, { annualInterestRate: rate, termMonths: term });
+  res.json({ loan: result });
+});
+
 app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
   const { status, staffNote } = req.body || {};
