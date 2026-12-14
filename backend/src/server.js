@@ -163,6 +163,9 @@ app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, r
   if (['approved','rejected','closed'].includes(existingLoan.status)) {
     return res.status(409).json({ error: 'This application has a final decision and cannot be changed from this screen.' });
   }
+  if (status === 'approved' && existingLoan.status !== 'recommended_for_approval') {
+    return res.status(409).json({ error: 'A loan officer must first recommend this application before a manager can approve it.' });
+  }
   const note = String(staffNote || '').slice(0, 1500);
   const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: { status, staffNote: note, updatedAt: new Date(), reviewedBy: req.user.email, finalDecisionBy: ['approved','rejected'].includes(status) ? req.user.email : null } }, { returnDocument: 'after' });
   if (!result) return res.status(404).json({ error: 'Loan not found.' });
