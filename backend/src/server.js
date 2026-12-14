@@ -149,6 +149,82 @@ app.put('/api/branding', auth, roles('manager'), async (req, res) => {
   res.json({ name, logo });
 });
 
+
+const announcements = () => db.collection('announcements');
+const supportChats = () => db.collection('support_chats');
+
+app.get('/api/announcements', async (_req, res) => {
+  const list = await announcements().find({}).sort({ pinned: -1, publishedAt: -1 }).limit(100).toArray();
+  res.json({ announcements: list.map(a => ({ id: a._id.toString(), title: a.title, body: a.body, imageUrl: a.imageDataUrl || '', author: a.author, publishedAt: a.publishedAt, updatedAt: a.updatedAt })) });
+});
+app.post('/api/announcements', auth, roles('manager'), upload.single('image'), async (req, res) => {
+  const title = String(req.body?.title || '').trim(), body = String(req.body?.body || '').trim();
+  if (title.length < 3 || title.length > 140 || body.length < 3 || body.length > 5000) return res.status(400).json({ error: 'Enter a title (3–140 characters) and announcement text (3–5,000 characters).' });
+  if (req.file && !req.file.mimetype.startsWith('image/')) return res.status(400).json({ error: 'Announcement attachments must be images.' });
+  if (req.file && req.file.size > 4 * 1024 * 1024) return res.status(400).json({ error: 'Announcement images must be 4 MB or smaller.' });
+  const doc = { title, body, imageDataUrl: req.file ? 'data:' + req.file.mimetype + ';base64,' + req.file.buffer.toString('base64') : '', author: req.user.email, publishedAt: new Date(), updatedAt: new Date() };
+  const result = await announcements().insertOne(doc);
+  await audit(await currentUser(req), 'announcement.published', 'announcement', result.insertedId, { title, imageAttached: Boolean(req.file) });
+  res.status(201).json({ announcement: { id: result.insertedId.toString(), title, body, imageUrl: doc.imageDataUrl, author: doc.author, publishedAt: doc.publishedAt } });
+});
+app.put('/api/announcements/:id', auth, roles('manager'), upload.single('image'), async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid announcement.' });
+  const title = String(req.body?.title || '').trim(), body = String(req.body?.body || '').trim();
+  if (title.length < 3 || title.length > 140 || body.length < 3 || body.length > 5000) return res.status(400).json({ error: 'Enter a title (3–140 characters) and announcement text (3–5,000 characters).' });
+  if (req.file && (!req.file.mimetype.startsWith('image/') || req.file.size > 4 * 1024 * 1024)) return res.status(400).json({ error: 'Choose an image no larger than 4 MB.' });
+  const update = { title, body, updatedAt: new Date() };
+  if (req.file) update.imageDataUrl = 'data:' + req.file.mimetype + ';base64,' + req.file.buffer.toString('base64');
+  const result = await announcements().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: update }, { returnDocument: 'after' });
+  if (!result) return res.status(404).json({ error: 'Announcement not found.' });
+  await audit(await currentUser(req), 'announcement.updated', 'announcement', req.params.id, { title });
+  res.json({ announcement: { id: result._id.toString(), title: result.title, body: result.body, imageUrl: result.imageDataUrl || '', author: result.author, publishedAt: result.publishedAt, updatedAt: result.updatedAt } });
+});
+app.delete('/api/announcements/:id', auth, roles('manager'), async (req, res) => {
+  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid announcement.' });
+  const result = await announcements().deleteOne({ _id: new ObjectId(req.params.id) });
+  if (!result.deletedCount) return res.status(404).json({ error: 'Announcement not found.' });
+  await audit(await currentUser(req), 'announcement.deleted', 'announcement', req.params.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/support/chat', auth, async (req, res) => {
+  if (req.user.role !== 'customer') return res.status(403).json({ error: 'This view is for customer accounts.' });
+  const thread = await supportChats().findOne({ _id: req.user.id });
+  res.json({ thread: thread || { customerId: req.user.id, messages: [] } });
+});
+app.get('/api/support/chats', auth, roles('manager'), async (_req, res) => {
+  const list = await supportChats().find({}).sort({ updatedAt: -1 }).limit(300).toArray();
+  res.json({ chats: list.map(t => ({ customerId: t.customerId, customerName: t.customerName, customerEmail: t.customerEmail, updatedAt: t.updatedAt, lastMessage: t.lastMessage, unreadForManager: Boolean(t.unreadForManager) })) });
+});
+app.get('/api/support/chats/:customerId', auth, roles('manager'), async (req, res) => {
+  const thread = await supportChats().findOne({ _id: req.params.customerId });
+  if (!thread) return res.json({ thread: { customerId: req.params.customerId, messages: [] } });
+  await supportChats().updateOne({ _id: req.params.customerId }, { $set: { unreadForManager: false } });
+  res.json({ thread });
+});
+app.post('/api/support/chat', auth, async (req, res) => {
+  const message = String(req.body?.message || '').trim();
+  if (!message || message.length > 2000) return res.status(400).json({ error: 'Write a message of up to 2,000 characters.' });
+  let customerId = req.user.id, customer;
+  if (req.user.role === 'manager') {
+    customerId = String(req.body?.customerId || '');
+    if (!ObjectId.isValid(customerId)) return res.status(400).json({ error: 'Select a customer conversation first.' });
+    customer = await users().findOne({ _id: new ObjectId(customerId), role: 'customer' });
+  } else if (req.user.role === 'customer') {
+    customer = await currentUser(req);
+  } else return res.status(403).json({ error: 'Only customers and managers can use customer support chat.' });
+  if (!customer) return res.status(404).json({ error: 'Customer account not found.' });
+  const item = { id: new ObjectId().toString(), senderId: req.user.id, senderName: req.user.role === 'manager' ? 'Bank manager' : customer.name, senderRole: req.user.role, text: message, sentAt: new Date() };
+  await supportChats().updateOne(
+    { _id: customerId },
+    { $setOnInsert: { customerId, customerName: customer.name, customerEmail: customer.email, createdAt: new Date() }, $set: { updatedAt: new Date(), lastMessage: message, unreadForManager: req.user.role === 'customer', unreadForCustomer: req.user.role === 'manager' }, $push: { messages: item } },
+    { upsert: true }
+  );
+  await audit(await currentUser(req), 'support.message_sent', 'support_chat', customerId, { senderRole: req.user.role });
+  const thread = await supportChats().findOne({ _id: customerId });
+  res.status(201).json({ thread });
+});
+
 app.get('/api/dashboard', auth, async (req, res) => {
   const filter = req.user.role === 'customer' ? { userId: req.user.id } : {};
   const [loanList, docCount, pendingDocs, usersCount] = await Promise.all([
