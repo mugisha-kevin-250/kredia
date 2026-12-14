@@ -153,15 +153,24 @@ app.post('/api/loans', auth, async (req, res) => {
 app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
   const { status, staffNote } = req.body || {};
-  if (!['under_review','more_information','approved','rejected','disbursed','repaying','closed'].includes(status)) return res.status(400).json({ error: 'Invalid status.' });
+  const staffAllowed = ['under_review','more_information','recommended_for_approval'];
+  const managerAllowed = ['under_review','more_information','approved','rejected','closed'];
+  if (!(req.user.role === 'manager' ? managerAllowed : staffAllowed).includes(status)) {
+    return res.status(403).json({ error: req.user.role === 'manager' ? 'Invalid loan workflow status.' : 'Staff may review or recommend an application. Only an authorized manager can make the final approval or rejection.' });
+  }
   const existingLoan = await loans().findOne({ _id: new ObjectId(req.params.id) });
   if (!existingLoan) return res.status(404).json({ error: 'Loan not found.' });
-  const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: { status, staffNote: String(staffNote || '').slice(0, 1500), updatedAt: new Date(), reviewedBy: req.user.email } }, { returnDocument: 'after' });
+  if (['approved','rejected','closed'].includes(existingLoan.status)) {
+    return res.status(409).json({ error: 'This application has a final decision and cannot be changed from this screen.' });
+  }
+  const note = String(staffNote || '').slice(0, 1500);
+  const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: { status, staffNote: note, updatedAt: new Date(), reviewedBy: req.user.email, finalDecisionBy: ['approved','rejected'].includes(status) ? req.user.email : null } }, { returnDocument: 'after' });
   if (!result) return res.status(404).json({ error: 'Loan not found.' });
+  await db.collection('loan_reviews').insertOne({ loanId: req.params.id, actorId: req.user.id, actorEmail: req.user.email, actorRole: req.user.role, status, note, createdAt: new Date() });
   await audit(await currentUser(req), 'loan.status_changed', 'loan', req.params.id, { status });
   if (existingLoan.status !== status && ['approved','rejected','more_information'].includes(status)) {
     const applicant = await users().findOne({ _id: new ObjectId(existingLoan.userId) }, { projection: { name: 1, email: 1 } });
-    void sendLoanStatusEmail({ ...existingLoan, applicantEmail: applicant?.email || existingLoan.applicantEmail, applicantName: applicant?.name || '' }, status, String(staffNote || '').slice(0, 1500));
+    void sendLoanStatusEmail({ ...existingLoan, applicantEmail: applicant?.email || existingLoan.applicantEmail, applicantName: applicant?.name || '' }, status, note);
   }
   res.json({ loan: result });
 });
