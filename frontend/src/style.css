@@ -58,3 +58,7 @@
 .support-empty span{max-width:330px;font-size:11px;line-height:1.7}
 @media(max-width:850px){.announcement-grid{grid-template-columns:1fr}.support-layout.manager-support{grid-template-columns:1fr}.support-inbox{min-height:0;max-height:320px}.support-chat{min-height:430px}.support-messages{min-height:250px}}
 @media(max-width:640px){.announcement-copy{padding:16px}.announcement-copy h3{font-size:16px}.support-chat{padding:12px;min-height:400px}.support-messages{min-height:230px}.support-contact{padding:10px 4px}.support-layout{gap:12px}}
+
+
+.support-voice-controls{align-items:center;padding:12px 14px;border-top:1px solid #edf0f4;border-bottom:1px solid #edf0f4;margin:0}.support-voice-controls .muted{font-size:10px}.support-voice-controls button{display:inline-flex;align-items:center;gap:7px}.support-chat audio{width:100%;max-height:38px;background:#f5f8fb}.auth-card input[inputmode="numeric"]{font-size:22px;letter-spacing:8px;text-align:center;font-weight:800}.auth-card .notice{font-size:11px;line-height:1.7}
+@media(max-width:640px){.support-voice-controls{gap:8px}.support-voice-controls button{font-size:10px;padding:9px}.support-voice-controls .muted{width:100%}}
