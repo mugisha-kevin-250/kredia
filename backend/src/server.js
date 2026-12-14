@@ -11,6 +11,7 @@ import { MongoClient, ObjectId } from 'mongodb';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 const app = express();
+app.set('trust proxy', 1); // Render terminates TLS and forwards the original client IP.
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET;
 const allowedOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 'http://localhost:5173').split(',').map(s => s.trim());
@@ -31,6 +32,67 @@ const loans = () => db.collection('loans');
 const documents = () => db.collection('documents');
 const audits = () => db.collection('audit_logs');
 const cleanUser = u => ({ id: u._id.toString(), name: u.name, email: u.email, role: u.role, phone: u.phone || '' });
+
+function escapeHtml(value='') {
+  return String(value).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
+async function sendMailjetEmail({ to, name='', subject, text, html }) {
+  const { MAILJET_API_KEY, MAILJET_API_SECRET, MAILJET_FROM_EMAIL } = process.env;
+  if (!MAILJET_API_KEY || !MAILJET_API_SECRET || !MAILJET_FROM_EMAIL) {
+    console.warn('Mailjet email skipped: configure MAILJET_API_KEY, MAILJET_API_SECRET and MAILJET_FROM_EMAIL.');
+    return false;
+  }
+  try {
+    const authHeader = Buffer.from(`${MAILJET_API_KEY}:${MAILJET_API_SECRET}`).toString('base64');
+    const response = await fetch('https://api.mailjet.com/v3.1/send', {
+      method: 'POST',
+      headers: { Authorization: `Basic ${authHeader}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Messages: [{
+        From: { Email: MAILJET_FROM_EMAIL, Name: process.env.MAILJET_FROM_NAME || 'Kredia' },
+        To: [{ Email: to, Name: name || to }],
+        Subject: subject, TextPart: text, HTMLPart: html
+      }] })
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      console.error('Mailjet send failed:', response.status, JSON.stringify(payload).slice(0, 1200));
+      return false;
+    }
+    console.log('Mailjet email accepted for delivery:', to);
+    return true;
+  } catch (error) {
+    console.error('Mailjet request failed:', error.message);
+    return false;
+  }
+}
+async function sendWelcomeEmail(user) {
+  const name = escapeHtml(user.name || 'Customer');
+  const text = `Hello ${user.name || 'Customer'}, your Kredia account has been created. You can sign in to submit and track a loan request. Submitting a request does not guarantee approval; applications are reviewed by authorized bank staff.`;
+  const html = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#17233d"><h2>Welcome to Kredia, ${name}</h2><p>Your account has been created successfully.</p><p>You can now sign in, submit a loan request and follow its review status from your dashboard.</p><p><strong>Important:</strong> Submitting a request does not guarantee approval. Every application is reviewed by authorized bank staff.</p><p>Thank you,<br/>Kredia</p></div>`;
+  return sendMailjetEmail({to:user.email,name:user.name,subject:'Welcome to Kredia',text,html});
+}
+async function sendLoanStatusEmail(loan, status, note='') {
+  const to = loan.applicantEmail;
+  if (!to) return false;
+  const name = escapeHtml(loan.applicantName || 'Customer');
+  const safeNote = escapeHtml(note);
+  let subject = 'Update on your Kredia loan request';
+  let message = 'Your loan request status has been updated. Sign in to Kredia to review the latest information.';
+  if (status === 'approved') {
+    subject = 'Your Kredia loan request has been approved';
+    message = 'Your request has been approved for the next in-person bank process. Please visit the bank branch and speak with an authorized bank officer to complete the required identity checks, review and signing of loan documents, and collection arrangements. This notification is not a cash disbursement or a request to pay an individual.';
+  } else if (status === 'rejected') {
+    subject = 'An update on your Kredia loan request';
+    message = 'After review, the bank is unable to approve your loan request at this time. Please sign in to Kredia or contact the bank through its official channels if you need clarification.';
+  } else if (status === 'more_information') {
+    subject = 'More information is needed for your Kredia request';
+    message = 'The bank team needs additional information or documents before it can continue reviewing your request. Please sign in to Kredia to check the review note and submit the requested information.';
+  }
+  const text = `Hello ${loan.applicantName || 'Customer'},\n\n${message}${note ? `\n\nBank review note: ${note}` : ''}\n\nKredia`;
+  const html = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#17233d"><h2>Hello ${name},</h2><p>${escapeHtml(message)}</p>${safeNote ? `<p><strong>Bank review note:</strong> ${safeNote}</p>` : ''}<p>For your safety, use only the bank's official branch and contact channels. Never send fees or passwords to an individual.</p><p>Regards,<br/>Kredia</p></div>`;
+  return sendMailjetEmail({to,name:loan.applicantName,subject,text,html});
+}
+
 async function audit(actor, action, targetType, targetId, details = {}) {
   await audits().insertOne({ actorId: actor?._id || null, actorEmail: actor?.email || 'system', action, targetType, targetId: String(targetId || ''), details, createdAt: new Date() });
 }
@@ -45,7 +107,7 @@ function session(res, user) {
   const token = jwt.sign({ id: user._id.toString(), role: user.role, email: user.email }, JWT_SECRET, { expiresIn: '12h' });
   res.cookie('kredia_session', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', maxAge: 12 * 60 * 60 * 1000 });
 }
-app.get('/api/health', (_req, res) => res.status(200).json({ status: 'ok', service: 'Kredia API', database: db ? 'connected' : 'not_configured', integrations: { gemini: Boolean(process.env.GEMINI_API_KEY) } }));
+app.get('/api/health', (_req, res) => res.status(200).json({ status: 'ok', service: 'Kredia API', database: db ? 'connected' : 'not_configured', integrations: { gemini: Boolean(process.env.GEMINI_API_KEY), mailjet: Boolean(process.env.MAILJET_API_KEY && process.env.MAILJET_API_SECRET && process.env.MAILJET_FROM_EMAIL) } }));
 app.use('/api', (req, res, next) => {
   if (req.path === '/health' || db) return next();
   return res.status(503).json({ error: 'Kredia database is not connected. Configure MONGODB_URI in the backend environment.' });
@@ -58,6 +120,7 @@ app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, limit: 8 })
   if (await users().findOne({ email: normalized })) return res.status(409).json({ error: 'An account with this email already exists.' });
   const user = { name: name.trim(), email: normalized, phone: String(phone || '').slice(0, 30), passwordHash: await bcrypt.hash(password, 12), role: 'customer', createdAt: new Date() };
   const result = await users().insertOne(user); user._id = result.insertedId; session(res, user); await audit(user, 'account.registered', 'user', user._id);
+  void sendWelcomeEmail(user);
   res.status(201).json({ user: cleanUser(user) });
 });
 app.post('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), async (req, res) => {
@@ -91,9 +154,16 @@ app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, r
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
   const { status, staffNote } = req.body || {};
   if (!['under_review','more_information','approved','rejected','disbursed','repaying','closed'].includes(status)) return res.status(400).json({ error: 'Invalid status.' });
+  const existingLoan = await loans().findOne({ _id: new ObjectId(req.params.id) });
+  if (!existingLoan) return res.status(404).json({ error: 'Loan not found.' });
   const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: { status, staffNote: String(staffNote || '').slice(0, 1500), updatedAt: new Date(), reviewedBy: req.user.email } }, { returnDocument: 'after' });
   if (!result) return res.status(404).json({ error: 'Loan not found.' });
-  await audit(await currentUser(req), 'loan.status_changed', 'loan', req.params.id, { status }); res.json({ loan: result });
+  await audit(await currentUser(req), 'loan.status_changed', 'loan', req.params.id, { status });
+  if (existingLoan.status !== status && ['approved','rejected','more_information'].includes(status)) {
+    const applicant = await users().findOne({ _id: new ObjectId(existingLoan.userId) }, { projection: { name: 1, email: 1 } });
+    void sendLoanStatusEmail({ ...existingLoan, applicantEmail: applicant?.email || existingLoan.applicantEmail, applicantName: applicant?.name || '' }, status, String(staffNote || '').slice(0, 1500));
+  }
+  res.json({ loan: result });
 });
 
 app.post('/api/documents', auth, upload.single('file'), async (req, res) => {
