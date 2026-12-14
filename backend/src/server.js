@@ -31,6 +31,7 @@ const users = () => db.collection('users');
 const loans = () => db.collection('loans');
 const documents = () => db.collection('documents');
 const audits = () => db.collection('audit_logs');
+const settings = () => db.collection('system_settings');
 const cleanUser = u => ({ id: u._id.toString(), name: u.name, email: u.email, role: u.role, phone: u.phone || '' });
 
 function escapeHtml(value='') {
@@ -131,6 +132,22 @@ app.post('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), 
 });
 app.post('/api/auth/logout', (_req, res) => { res.clearCookie('kredia_session'); res.json({ ok: true }); });
 app.get('/api/auth/me', auth, async (req, res) => { const user = await currentUser(req); if (!user) return res.status(401).json({ error: 'Account not found.' }); res.json({ user: cleanUser(user) }); });
+
+
+app.get('/api/branding', async (_req, res) => {
+  const saved = await settings().findOne({ _id: 'global_branding' });
+  res.json({ name: saved?.name || 'Kredia', logo: saved?.logoDataUrl || '' });
+});
+app.put('/api/branding', auth, roles('manager'), async (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const logo = String(req.body?.logo || '');
+  if (name.length < 2 || name.length > 48) return res.status(400).json({ error: 'System name must contain 2 to 48 characters.' });
+  if (logo && (!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(logo) || logo.length > 1700000)) return res.status(400).json({ error: 'Logo must be a PNG, JPG or WEBP image no larger than 1.2 MB.' });
+  const update = { name, logoDataUrl: logo, updatedAt: new Date(), updatedBy: req.user.email };
+  await settings().updateOne({ _id: 'global_branding' }, { $set: update }, { upsert: true });
+  await audit(await currentUser(req), 'system.branding_updated', 'system', 'global_branding', { name, logoChanged: Boolean(logo) });
+  res.json({ name, logo });
+});
 
 app.get('/api/dashboard', auth, async (req, res) => {
   const filter = req.user.role === 'customer' ? { userId: req.user.id } : {};
