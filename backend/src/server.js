@@ -8,6 +8,7 @@ import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { MongoClient, ObjectId } from 'mongodb';
+import { randomInt, createHash } from 'node:crypto';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 const app = express();
@@ -32,6 +33,7 @@ const loans = () => db.collection('loans');
 const documents = () => db.collection('documents');
 const audits = () => db.collection('audit_logs');
 const settings = () => db.collection('system_settings');
+const pendingRegistrations = () => db.collection('pending_registrations');
 const cleanUser = u => ({ id: u._id.toString(), name: u.name, email: u.email, role: u.role, phone: u.phone || '' });
 
 function escapeHtml(value='') {
@@ -119,10 +121,26 @@ app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, limit: 8 })
   if (!name?.trim() || !/^\S+@\S+\.\S+$/.test(email || '') || (password || '').length < 10) return res.status(400).json({ error: 'Enter your name, a valid email and a password of at least 10 characters.' });
   const normalized = email.toLowerCase().trim();
   if (await users().findOne({ email: normalized })) return res.status(409).json({ error: 'An account with this email already exists.' });
-  const user = { name: name.trim(), email: normalized, phone: String(phone || '').slice(0, 30), passwordHash: await bcrypt.hash(password, 12), role: 'customer', createdAt: new Date() };
-  const result = await users().insertOne(user); user._id = result.insertedId; session(res, user); await audit(user, 'account.registered', 'user', user._id);
-  void sendWelcomeEmail(user);
-  res.status(201).json({ user: cleanUser(user) });
+  const code = String(randomInt(100000, 1000000));
+  const pending = { name: name.trim(), email: normalized, phone: String(phone || '').slice(0, 30), passwordHash: await bcrypt.hash(password, 12), codeHash: createHash('sha256').update(code).digest('hex'), expiresAt: new Date(Date.now()+10*60*1000), attempts: 0, createdAt: new Date() };
+  await pendingRegistrations().updateOne({ email: normalized }, { $set: pending }, { upsert: true });
+  const sent = await sendMailjetEmail({ to: normalized, name: pending.name, subject: 'Verify your Kredia email', text: `Your Kredia verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this email.`, html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto"><h2>Verify your email</h2><p>Use this one-time code to finish creating your Kredia account:</p><p style="font-size:30px;font-weight:800;letter-spacing:8px">${code}</p><p>This code expires in 10 minutes. Never share it with anyone.</p></div>` });
+  if (!sent) { await pendingRegistrations().deleteOne({ email: normalized }); return res.status(503).json({ error: 'We could not send the verification email. Please check the bank email service or try again later.' }); }
+  res.status(202).json({ verificationRequired: true, email: normalized, message: 'A verification code has been sent to your email.' });
+});
+app.post('/api/auth/register/verify', rateLimit({ windowMs: 15 * 60 * 1000, limit: 12 }), async (req, res) => {
+  const email = String(req.body?.email || '').toLowerCase().trim(), code = String(req.body?.code || '').trim();
+  if (!/^\S+@\S+\.\S+$/.test(email) || !/^\d{6}$/.test(code)) return res.status(400).json({ error: 'Enter the email address and six-digit verification code.' });
+  const pending = await pendingRegistrations().findOne({ email });
+  if (!pending || pending.expiresAt < new Date()) return res.status(400).json({ error: 'This verification code has expired. Start registration again.' });
+  if (pending.attempts >= 5) return res.status(429).json({ error: 'Too many incorrect codes. Start registration again.' });
+  const hash = createHash('sha256').update(code).digest('hex');
+  if (hash !== pending.codeHash) { await pendingRegistrations().updateOne({ _id: pending._id }, { $inc: { attempts: 1 } }); return res.status(400).json({ error: 'That verification code is incorrect.' }); }
+  if (await users().findOne({ email })) { await pendingRegistrations().deleteOne({ _id: pending._id }); return res.status(409).json({ error: 'An account with this email already exists.' }); }
+  const user = { name: pending.name, email: pending.email, phone: pending.phone, passwordHash: pending.passwordHash, role: 'customer', emailVerified: true, emailVerifiedAt: new Date(), createdAt: new Date() };
+  const result = await users().insertOne(user); user._id = result.insertedId;
+  await pendingRegistrations().deleteOne({ _id: pending._id }); session(res, user); await audit(user, 'account.registered', 'user', user._id);
+  void sendWelcomeEmail(user); res.status(201).json({ user: cleanUser(user) });
 });
 app.post('/api/auth/login', rateLimit({ windowMs: 15 * 60 * 1000, limit: 10 }), async (req, res) => {
   const email = String(req.body?.email || '').toLowerCase().trim();
@@ -192,11 +210,11 @@ app.get('/api/support/chat', auth, async (req, res) => {
   const thread = await supportChats().findOne({ _id: req.user.id });
   res.json({ thread: thread || { customerId: req.user.id, messages: [] } });
 });
-app.get('/api/support/chats', auth, roles('manager'), async (_req, res) => {
+app.get('/api/support/chats', auth, roles('staff','manager'), async (req, res) => {
   const list = await supportChats().find({}).sort({ updatedAt: -1 }).limit(300).toArray();
   res.json({ chats: list.map(t => ({ customerId: t.customerId, customerName: t.customerName, customerEmail: t.customerEmail, updatedAt: t.updatedAt, lastMessage: t.lastMessage, unreadForManager: Boolean(t.unreadForManager) })) });
 });
-app.get('/api/support/chats/:customerId', auth, roles('manager'), async (req, res) => {
+app.get('/api/support/chats/:customerId', auth, roles('staff','manager'), async (req, res) => {
   const thread = await supportChats().findOne({ _id: req.params.customerId });
   if (!thread) return res.json({ thread: { customerId: req.params.customerId, messages: [] } });
   await supportChats().updateOne({ _id: req.params.customerId }, { $set: { unreadForManager: false } });
@@ -206,15 +224,15 @@ app.post('/api/support/chat', auth, async (req, res) => {
   const message = String(req.body?.message || '').trim();
   if (!message || message.length > 2000) return res.status(400).json({ error: 'Write a message of up to 2,000 characters.' });
   let customerId = req.user.id, customer;
-  if (req.user.role === 'manager') {
+  if (['manager','staff'].includes(req.user.role)) {
     customerId = String(req.body?.customerId || '');
     if (!ObjectId.isValid(customerId)) return res.status(400).json({ error: 'Select a customer conversation first.' });
     customer = await users().findOne({ _id: new ObjectId(customerId), role: 'customer' });
   } else if (req.user.role === 'customer') {
     customer = await currentUser(req);
-  } else return res.status(403).json({ error: 'Only customers and managers can use customer support chat.' });
+  } else return res.status(403).json({ error: 'Only customers and bank staff can use customer support chat.' });
   if (!customer) return res.status(404).json({ error: 'Customer account not found.' });
-  const item = { id: new ObjectId().toString(), senderId: req.user.id, senderName: req.user.role === 'manager' ? 'Bank manager' : customer.name, senderRole: req.user.role, text: message, sentAt: new Date() };
+  const item = { id: new ObjectId().toString(), senderId: req.user.id, senderName: (await currentUser(req))?.name || (req.user.role === 'customer' ? customer.name : 'Bank team'), senderRole: req.user.role, text: message, sentAt: new Date() };
   await supportChats().updateOne(
     { _id: customerId },
     { $setOnInsert: { customerId, customerName: customer.name, customerEmail: customer.email, createdAt: new Date() }, $set: { updatedAt: new Date(), lastMessage: message, unreadForManager: req.user.role === 'customer', unreadForCustomer: req.user.role === 'manager' }, $push: { messages: item } },
@@ -223,6 +241,33 @@ app.post('/api/support/chat', auth, async (req, res) => {
   await audit(await currentUser(req), 'support.message_sent', 'support_chat', customerId, { senderRole: req.user.role });
   const thread = await supportChats().findOne({ _id: customerId });
   res.status(201).json({ thread });
+});
+
+app.get('/api/support/chats/:customerId/voice', auth, roles('staff','manager'), async (req, res) => {
+  const thread = await supportChats().findOne({ _id: req.params.customerId }, { projection: { voiceEvents: 1 } });
+  res.json({ events: thread?.voiceEvents || [] });
+});
+app.get('/api/support/chat/voice', auth, roles('customer'), async (req, res) => {
+  const thread = await supportChats().findOne({ _id: req.user.id }, { projection: { voiceEvents: 1 } });
+  res.json({ events: thread?.voiceEvents || [] });
+});
+app.post('/api/support/voice', auth, async (req, res) => {
+  const customerId = ['staff','manager'].includes(req.user.role) ? String(req.body?.customerId || '') : req.user.id;
+  if (req.user.role === 'customer' && customerId !== req.user.id) return res.sendStatus(403);
+  if (!ObjectId.isValid(customerId)) return res.status(400).json({ error: 'Invalid support conversation.' });
+  const customer = await users().findOne({ _id: new ObjectId(customerId), role: 'customer' });
+  if (!customer) return res.status(404).json({ error: 'Customer not found.' });
+  const type = String(req.body?.type || '');
+  if (!['offer','answer','ice-candidate','hangup','call-start'].includes(type)) return res.status(400).json({ error: 'Invalid voice-call signal.' });
+  const payload = req.body?.payload ?? null;
+  if (JSON.stringify(payload).length > 12000) return res.status(413).json({ error: 'Voice signal is too large.' });
+  const event = { id: new ObjectId().toString(), senderId: req.user.id, senderRole: req.user.role, type, payload, createdAt: new Date() };
+  await supportChats().updateOne({ _id: customerId }, { $push: { voiceEvents: { $each: [event], $slice: -100 } }, $set: { updatedAt: new Date() }, $setOnInsert: { customerId, customerName: customer.name, customerEmail: customer.email, createdAt: new Date(), messages: [] } }, { upsert: true });
+  res.status(201).json({ event });
+});
+app.get('/api/support/chat/voice', auth, roles('customer'), async (req, res) => {
+  const thread = await supportChats().findOne({ _id: req.user.id }, { projection: { voiceEvents: 1 } });
+  res.json({ events: thread?.voiceEvents || [] });
 });
 
 app.get('/api/dashboard', auth, async (req, res) => {
@@ -363,7 +408,7 @@ async function start() {
   if (process.env.MONGODB_URI?.startsWith('mongodb://') || process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
     client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect(); db = client.db(process.env.DB_NAME || 'kredia');
-    await users().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 });
+    await users().createIndex({ email: 1 }, { unique: true }); await pendingRegistrations().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }); await pendingRegistrations().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 });
     if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
       const email = process.env.ADMIN_EMAIL.toLowerCase().trim();
       if (!await users().findOne({ email })) await users().insertOne({ name: 'Kredia Manager', email, role: 'manager', passwordHash: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12), createdAt: new Date() });
