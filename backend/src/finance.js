@@ -12,7 +12,7 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     { code: '1200', name: 'Loan receivables', type: 'asset' },
     { code: '4000', name: 'Interest income', type: 'income' },
     { code: '4100', name: 'Fee income', type: 'income' },
-    { code: '2100', name: 'Payment processor clearing', type: 'liability' },
+    { code: '2100', name: 'Payment processor receivable', type: 'asset' },
     { code: '5000', name: 'Payment processing expense', type: 'expense' }
   ];
 
@@ -47,7 +47,8 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     res.json({
       loanManagement: true, accountingLedger: true,
       depositTaking: enabled(),
-      externalPayments: false,
+      externalPayments: Boolean(process.env.FLW_SECRET_KEY),
+      cardPayments: Boolean(process.env.FLW_SECRET_KEY), cardNetworks: ['Visa','Mastercard'],
       note: enabled()
         ? 'Deposit operations are enabled by the operator. Confirm licensing, provider contracts and controls before use.'
         : 'Deposit, savings and transfer operations are disabled until the institution is authorized and BANKING_OPERATIONS_ENABLED=true.'
@@ -156,6 +157,7 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
       throw error;
     } finally { await session.endSession(); }
     await audit(await currentUser(req), 'finance.loan_disbursed_recorded', 'loan', req.body.loanId, { amount, reference });
+    await amlFlag(existing.userId, reference, amount, 'loan_disbursement');
     res.status(201).json({ ok: true, message: 'Disbursement recorded. This records a transfer confirmed outside Kredia; it does not send money.', reference, amount });
   });
 
@@ -175,6 +177,7 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     if (principal > outstanding) return res.status(400).json({ error: 'Principal repayment exceeds the outstanding principal.' });
     if (await col('payments').findOne({ reference })) return res.status(409).json({ error: 'This payment reference has already been recorded.' });
     await ensureAccounts();
+    await ensureSchedule(loan);
     const session = clientSession();
     try {
       await session.withTransaction(async () => {
@@ -197,6 +200,7 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
       throw error;
     } finally { await session.endSession(); }
     await audit(await currentUser(req), 'finance.repayment_recorded', 'loan', req.body.loanId, { amount, principal, interest, fee, reference });
+    await amlFlag(loan.userId, reference, amount, 'staff_recorded_repayment');
     res.status(201).json({ ok: true, message: 'Repayment recorded and posted to the double-entry ledger.', reference, amount });
   });
 
@@ -317,7 +321,7 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     const session=clientSession();
     try{
       await session.withTransaction(async()=>{
-        const lines=[{accountCode:'1000',accountName:'Cash and bank',debit:amount,credit:0},{accountCode:'1200',accountName:'Loan receivables',debit:0,credit:principal}];
+        const lines=[{accountCode:'2100',accountName:'Payment processor receivable',debit:amount,credit:0},{accountCode:'1200',accountName:'Loan receivables',debit:0,credit:principal}];
         if(interest)lines.push({accountCode:'4000',accountName:'Interest income',debit:0,credit:interest});
         await postJournal({reference:'VISA-'+txRef,description:'Verified Visa/Mastercard card repayment through hosted Flutterwave checkout',actor:{id:'system',email:'flutterwave'},lines,session});
         await col('payments').insertOne({loanId:intent.loanId,userId:intent.userId,amount,principalAmount:principal,interestAmount:interest,feeAmount:0,reference:'VISA-'+txRef,method:'visa_card',provider:'flutterwave',providerTransactionId:String(transactionId),status:'confirmed',createdAt:new Date()},{session});
@@ -331,6 +335,29 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     await amlFlag(intent.userId,'VISA-'+txRef,amount,'visa_card');
     return {ok:true,reference:'VISA-'+txRef,amount};
   }
+
+
+  app.post('/api/finance/payments/settlements',auth,roles('manager'),async(req,res)=>{
+    const reference=String(req.body?.settlementReference||'').trim().slice(0,100);
+    const refs=Array.isArray(req.body?.paymentReferences)?req.body.paymentReferences.map(x=>String(x).trim()).filter(Boolean):[];
+    const gross=roundMoney(req.body?.grossAmount),fee=roundMoney(req.body?.feeAmount),net=roundMoney(req.body?.netAmount);
+    if(reference.length<4||!refs.length||refs.length>500||![gross,fee,net].every(Number.isFinite)||gross<=0||fee<0||net<0||Math.abs(gross-fee-net)>.01)return res.status(400).json({error:'Provide a unique settlement reference, payment references, and gross = fee + net amounts.'});
+    if(await col('payment_settlements').findOne({settlementReference:reference}))return res.status(409).json({error:'Settlement reference already recorded.'});
+    const payments=await col('payments').find({reference:{$in:refs},provider:'flutterwave',method:'visa_card',status:'confirmed',settled:{$ne:true}}).toArray();
+    if(payments.length!==refs.length)return res.status(409).json({error:'One or more payments are missing, duplicated, already settled or not card-provider payments.'});
+    const actual=roundMoney(payments.reduce((s,p)=>s+Number(p.amount||0),0));
+    if(Math.abs(actual-gross)>.01)return res.status(400).json({error:'Gross settlement amount does not equal the selected confirmed card payments.'});
+    await ensureAccounts();const session=clientSession();
+    try{await session.withTransaction(async()=>{
+      const lines=[{accountCode:'1000',accountName:'Cash and bank',debit:net,credit:0},{accountCode:'2100',accountName:'Payment processor receivable',debit:0,credit:gross}];
+      if(fee)lines.push({accountCode:'5000',accountName:'Payment processing expense',debit:fee,credit:0});
+      await postJournal({reference:'SETTLE-'+reference,description:'Card processor settlement reconciled against confirmed customer payments',actor:req.user,lines,session});
+      await col('payment_settlements').insertOne({settlementReference:reference,paymentReferences:refs,grossAmount:gross,feeAmount:fee,netAmount:net,provider:'flutterwave',createdBy:req.user.email,createdAt:new Date()},{session});
+      await col('payments').updateMany({reference:{$in:refs},settled:{$ne:true}},{$set:{settled:true,settlementReference:reference,settledAt:new Date()}},{session});
+    });}finally{await session.endSession();}
+    await audit(await currentUser(req),'finance.card_settlement_recorded','payment_settlement',reference,{gross,fee,net,paymentCount:refs.length});
+    res.status(201).json({ok:true,settlementReference:reference,grossAmount:gross,feeAmount:fee,netAmount:net,payments:refs.length});
+  });
 
   app.get('/api/finance/payments/config',auth,(_req,res)=>res.json({provider:'Flutterwave hosted card checkout',cardNetworks:['Visa','Mastercard'],enabled:Boolean(process.env.FLW_SECRET_KEY),webhookConfigured:Boolean(process.env.FLW_SECRET_HASH),currency:'RWF',cardOnly:true,note:process.env.FLW_SECRET_KEY?'Hosted card checkout configured. Card details are collected by the provider, not Kredia.':'Set FLW_SECRET_KEY and FLW_SECRET_HASH in Render to activate card checkout.'}));
   app.post('/api/finance/payments/checkout',auth,async(req,res)=>{

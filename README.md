@@ -32,3 +32,19 @@ Set these backend environment variables in Render (never commit real values):
 - `MAILJET_FROM_NAME=Kredia`
 
 Kredia sends a welcome email after registration and status notifications when a loan request is approved, rejected, or needs more information. Approval emails direct the customer to visit the bank in person; Kredia does not transfer or disburse funds through mobile-money APIs. If Mailjet is not configured or is temporarily unavailable, the core registration/review action still completes and the backend records the email failure in its logs.
+
+
+## Visa / Mastercard card repayments
+
+Kredia uses Flutterwave hosted checkout for card-only repayments (Visa and Mastercard). The application never collects or stores PAN/CVV data. Start in Flutterwave Test mode, verify the webhook and transaction verification flow, and only switch to Live after merchant onboarding, compliance approval and production credentials.
+
+Backend Render environment variables:
+- `FLW_SECRET_KEY`: Flutterwave secret key (Test key in sandbox; Live key only after approval).
+- `FLW_SECRET_HASH`: webhook secret hash configured in Flutterwave.
+- `API_PUBLIC_URL`: `https://kredia-api-a99t.onrender.com`.
+- `FLW_REDIRECT_URL`: optional; defaults to the API payment return endpoint.
+- `AML_REVIEW_THRESHOLD_RWF`: optional high-value review threshold, default 5,000,000 RWF.
+
+Configure the Flutterwave webhook URL as `https://kredia-api-a99t.onrender.com/api/finance/payments/webhook`. Enable card payments for the verified Rwanda merchant account. The checkout is restricted to `card` and uses RWF. Flutterwave sandbox is for testing; real processing is charged according to its Rwanda pricing. Card acceptance is for repayments collected by Kredia, not for paying loan proceeds out to borrowers. Loan disbursements still require an authorized bank payout rail.
+
+Compliance features in this repository are internal rules-based screening and workflow aids. They are not a credit bureau, sanctions/PEP screening service, AML determination, regulatory filing system, or legal authorization to provide financial services. Obtain approved providers and professional compliance review before production use.
