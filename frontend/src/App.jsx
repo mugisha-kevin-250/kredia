@@ -162,7 +162,7 @@ function FinanceAdvanced({loans,manager,fmt}){
 }
 function LoanCardPayment({loan}){
  const [busy,setBusy]=useState(false),[error,setError]=useState(''),[schedule,setSchedule]=useState([]);
- useEffect(()=>{request('/finance/loan-schedules/'+(loan.id||loan._id)).then(d=>setSchedule(d.installments||[])).catch(()=>{})},[loan.id,loan._id]);
+ useEffect(()=>{if(!['disbursed','repaying'].includes(loan.status))return;request('/finance/loan-schedules/'+(loan.id||loan._id)).then(d=>setSchedule(d.installments||[])).catch(()=>{})},[loan.id,loan._id,loan.status]);
  if(!['disbursed','repaying'].includes(loan.status))return null;
  async function pay(){setBusy(true);setError('');try{const d=await request('/finance/payments/checkout',{method:'POST',body:JSON.stringify({loanId:loan.id||loan._id})});window.location.assign(d.checkoutUrl)}catch(e){setError(e.message);setBusy(false)}}
  return <div className="card-payment-action"><button className="primary" disabled={busy} onClick={pay}>{busy?'Opening secure checkout…':'Pay installment by Visa / Mastercard'} <ChevronRight size={16}/></button>{error&&<small className="muted">{error}</small>}
