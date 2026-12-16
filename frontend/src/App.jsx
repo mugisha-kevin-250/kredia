@@ -112,8 +112,8 @@ function FinanceWorkspace({user,loans,busy,act}){
 
 
 function FinanceAdvanced({loans,manager,fmt}){
- const [config,setConfig]=useState(null),[selected,setSelected]=useState(''),[schedule,setSchedule]=useState([]),[assessments,setAssessments]=useState([]),[cases,setCases]=useState([]),[report,setReport]=useState(null),[csv,setCsv]=useState('reference,amount,date,description\n'),[batch,setBatch]=useState(null),[note,setNote]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
- async function load(){const [c,a]=await Promise.all([request('/finance/payments/config'),request('/finance/credit-assessments')]);setConfig(c);setAssessments(a.assessments||[]);if(manager){const x=await request('/finance/aml/cases');setCases(x.cases||[])}}
+ const [config,setConfig]=useState(null),[selected,setSelected]=useState(''),[schedule,setSchedule]=useState([]),[assessments,setAssessments]=useState([]),[cases,setCases]=useState([]),[payments,setPayments]=useState([]),[report,setReport]=useState(null),[csv,setCsv]=useState('reference,amount,date,description\n'),[batch,setBatch]=useState(null),[note,setNote]=useState(''),[manualReason,setManualReason]=useState(''),[manualAmount,setManualAmount]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ async function load(){const [c,a,p]=await Promise.all([request('/finance/payments/config'),request('/finance/credit-assessments'),request('/finance/payments')]);setConfig(c);setAssessments(a.assessments||[]);setPayments(p.payments||[]);if(manager){const x=await request('/finance/aml/cases');setCases(x.cases||[])}}
  useEffect(()=>{load().catch(e=>setError(e.message))},[manager]);
  async function loadSchedule(id){setSelected(id);if(!id){setSchedule([]);return}try{const d=await request('/finance/loan-schedules/'+id);setSchedule(d.installments||[])}catch(e){setError(e.message)}}
  async function assess(){if(!selected)return;setBusy(true);setError('');try{await request('/finance/credit-assessments/'+selected,{method:'POST',body:'{}'});const d=await request('/finance/credit-assessments');setAssessments(d.assessments||[])}catch(e){setError(e.message)}finally{setBusy(false)}}
@@ -130,16 +130,20 @@ function FinanceAdvanced({loans,manager,fmt}){
    <div className="form-grid"><div><b>Provider</b><p>Flutterwave hosted checkout</p></div><div><b>Card networks</b><p>Visa · Mastercard</p></div><div><b>Currency</b><p>RWF</p></div><div><b>Configuration</b><p>{config?.enabled?'API key detected':'Awaiting Render API credentials'}</p></div></div>
    <p className="fine">Render backend variables: <b>FLW_SECRET_KEY</b> and <b>FLW_SECRET_HASH</b>. Optional: <b>API_PUBLIC_URL</b>. Set Flutterwave webhook URL to <code>https://kredia-api-a99t.onrender.com/api/finance/payments/webhook</code>. Never put secret keys in frontend variables.</p>
   </section>
+  <section className="panel"><div className="panel-head"><div><h3>Payment register</h3><p>Confirmed collections and card processor settlement status.</p></div><FileText/></div>
+   <div className="table-wrap"><table><thead><tr><th>Reference</th><th>Method</th><th>Amount</th><th>Status</th><th>Settlement</th><th>Date</th></tr></thead><tbody>{payments.slice(0,100).map(p=><tr key={p.id}><td>{p.reference}</td><td>{p.method}</td><td>{fmt(p.amount)}</td><td><Status status={p.status}/></td><td>{p.method==='visa_card'?(p.settled?'Settled':'Awaiting processor settlement'):'—'}</td><td>{new Date(p.createdAt).toLocaleDateString()}</td></tr>)}</tbody></table></div>
+  </section>
   <section className="panel"><div className="panel-head"><div><h3>Repayment schedules</h3><p>Reducing-balance installments and paid / outstanding amounts.</p></div><CalendarDays/></div>
    <label>Select loan<select value={selected} onChange={e=>loadSchedule(e.target.value)}><option value="">Choose a loan</option>{loans.filter(l=>['disbursed','repaying','closed'].includes(l.status)).map(l=><option key={l.id||l._id} value={l.id||l._id}>{l.applicantName||l.applicantEmail||'Customer'} · {fmt(l.disbursedAmount||l.approvedAmount||l.amount)}</option>)}</select></label>
    {schedule.length>0?<div className="table-wrap"><table><thead><tr><th>#</th><th>Due date</th><th>Principal</th><th>Interest</th><th>Total</th><th>Paid</th><th>Status</th></tr></thead><tbody>{schedule.map(x=><tr key={x.id}><td>{x.installmentNumber}</td><td>{fmtDate(x.dueDate)}</td><td>{fmt(x.principalDue)}</td><td>{fmt(x.interestDue)}</td><td>{fmt(x.totalDue)}</td><td>{fmt(x.totalPaid)}</td><td><Status status={x.status}/></td></tr>)}</tbody></table></div>:<p className="muted">Choose a disbursed loan. New disbursements generate schedules automatically.</p>}
   </section>
-  {manager&&<section className="panel"><div className="panel-head"><div><h3>Explainable credit assessment</h3><p>Internal screening aid; an authorized officer makes the lending decision.</p></div><ShieldCheck/></div>
+  <section className="panel"><div className="panel-head"><div><h3>Explainable credit assessment</h3><p>Internal screening aid; an authorized officer makes the lending decision.</p></div><ShieldCheck/></div>
    <div className="action-row"><button className="primary" disabled={!selected||busy} onClick={assess}>Run assessment for selected loan</button><span className="fine">Uses declared income, installment estimate, verified documents and Kredia loan history.</span></div>
    {assessments.slice(0,20).map(x=><div className="review-card" key={x.id}><div className="review-row"><div><b>{x.customerName}</b><span>Score {x.score}/100 · {x.riskBand} risk · DTI {(Number(x.debtToIncomeRatio)*100).toFixed(1)}%</span><small>{x.limitations}</small></div><Status status={x.riskBand}/></div><ul>{x.factors?.map((f,i)=><li key={i}>{f.factor}: {f.impact} — {f.explanation}</li>)}</ul></div>)}
-  </section>}
+  </section>
   {manager&&<section className="panel"><div className="panel-head"><div><h3>AML / compliance review queue</h3><p>Rule-based alerts require investigation; they are not findings of wrongdoing.</p></div><ShieldCheck/></div>
    <label>Resolution note (required to close)<input value={note} onChange={e=>setNote(e.target.value)} placeholder="Record investigation outcome"/></label>
+   <form className="stack" onSubmit={async e=>{e.preventDefault();try{await request('/finance/aml/cases',{method:'POST',body:JSON.stringify({reason:manualReason,amount:Number(manualAmount||0)})});setManualReason('');setManualAmount('');setCases(await request('/finance/aml/cases').then(x=>x.cases||[]))}catch(err){setError(err.message)}}}><label>Open manual compliance case<textarea required minLength="8" value={manualReason} onChange={e=>setManualReason(e.target.value)} placeholder="Describe the reason for review"/></label><label>Transaction amount (RWF, optional)<input type="number" min="0" value={manualAmount} onChange={e=>setManualAmount(e.target.value)}/></label><button className="outline">Open compliance case</button></form>
    {cases.length?cases.map(x=><div className="review-card" key={x.id}><div className="review-row"><div><b>{x.reference} · {fmt(x.amount)}</b><span>{x.reasons?.join(' ')}</span><small>{x.source} · {new Date(x.createdAt).toLocaleString()}</small></div><Status status={x.status}/></div><div className="action-row"><button className="outline" onClick={()=>updateCase(x,'investigating')}>Investigating</button><button className="outline" onClick={()=>updateCase(x,'reported')}>Mark reported</button><button className="primary" disabled={note.trim().length<8} onClick={()=>updateCase(x,'closed')}>Close with note</button></div></div>):<p className="muted">No AML cases currently require review.</p>}
    <p className="fine">Automated flags cover configured high-value transactions and repeated payments. External sanctions / PEP screening, credit-bureau data and statutory reporting require approved providers and institution-specific procedures.</p>
   </section>}
@@ -157,12 +161,14 @@ function FinanceAdvanced({loans,manager,fmt}){
  </div>;
 }
 function LoanCardPayment({loan}){
- const [busy,setBusy]=useState(false),[error,setError]=useState('');
+ const [busy,setBusy]=useState(false),[error,setError]=useState(''),[schedule,setSchedule]=useState([]);
+ useEffect(()=>{request('/finance/loan-schedules/'+(loan.id||loan._id)).then(d=>setSchedule(d.installments||[])).catch(()=>{})},[loan.id,loan._id]);
  if(!['disbursed','repaying'].includes(loan.status))return null;
  async function pay(){setBusy(true);setError('');try{const d=await request('/finance/payments/checkout',{method:'POST',body:JSON.stringify({loanId:loan.id||loan._id})});window.location.assign(d.checkoutUrl)}catch(e){setError(e.message);setBusy(false)}}
- return <div className="card-payment-action"><button className="primary" disabled={busy} onClick={pay}>{busy?'Opening secure checkout…':'Pay installment by Visa / Mastercard'} <ChevronRight size={16}/></button>{error&&<small className="muted">{error}</small>}</div>;
+ return <div className="card-payment-action"><button className="primary" disabled={busy} onClick={pay}>{busy?'Opening secure checkout…':'Pay installment by Visa / Mastercard'} <ChevronRight size={16}/></button>{error&&<small className="muted">{error}</small>}
+ {schedule.length>0&&<details><summary>View repayment schedule</summary><div className="table-wrap"><table><thead><tr><th>Installment</th><th>Due date</th><th>Amount</th><th>Paid</th><th>Status</th></tr></thead><tbody>{schedule.map(x=><tr key={x.id}><td>{x.installmentNumber}</td><td>{new Date(x.dueDate).toLocaleDateString()}</td><td>{money(x.totalDue)}</td><td>{money(x.totalPaid)}</td><td>{statusLabel(x.status)}</td></tr>)}</tbody></table></div></details>}
+ </div>;
 }
-
 
 function CardSettlementForm({fmt}){
  const [refs,setRefs]=useState(''),[gross,setGross]=useState(''),[fee,setFee]=useState(''),[net,setNet]=useState(''),[reference,setReference]=useState(''),[message,setMessage]=useState('');
