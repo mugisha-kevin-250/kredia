@@ -10,6 +10,7 @@ import jwt from 'jsonwebtoken';
 import { MongoClient, ObjectId } from 'mongodb';
 import { randomInt, createHash } from 'node:crypto';
 import { GoogleGenerativeAI } from '@google/generative-ai';
+import { registerFinanceRoutes } from './finance.js';
 
 const app = express();
 app.set('trust proxy', 1); // Render terminates TLS and forwards the original client IP.
@@ -106,6 +107,7 @@ function auth(req, res, next) {
 }
 function roles(...allowed) { return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ error: 'You do not have permission to do that.' }); }
 async function currentUser(req) { return users().findOne({ _id: new ObjectId(req.user.id) }); }
+registerFinanceRoutes({ app, getDb: () => db, auth, roles, audit, currentUser });
 function session(res, user) {
   const token = jwt.sign({ id: user._id.toString(), role: user.role, email: user.email }, JWT_SECRET, { expiresIn: '12h' });
   res.cookie('kredia_session', token, { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: process.env.NODE_ENV === 'production' ? 'none' : 'lax', maxAge: 12 * 60 * 60 * 1000 });
