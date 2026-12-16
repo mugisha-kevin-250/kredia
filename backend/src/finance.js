@@ -178,6 +178,9 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     if (await col('payments').findOne({ reference })) return res.status(409).json({ error: 'This payment reference has already been recorded.' });
     await ensureAccounts();
     await ensureSchedule(loan);
+    const scheduleRows = await schedules().find({loanId:String(loan._id)}).toArray();
+    const remainingInterest = roundMoney(scheduleRows.reduce((sum,row)=>sum+Math.max(0,row.interestDue-row.interestPaid),0));
+    if (interest > remainingInterest + 0.01) return res.status(400).json({ error: 'Interest allocation exceeds the remaining scheduled interest.' });
     const session = clientSession();
     try {
       await session.withTransaction(async () => {
@@ -302,7 +305,7 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     if(!intent)throw new Error('Payment reference not found.');
     if(intent.status==='paid')return {ok:true,alreadyPaid:true};
     const verified=await verifyFlutterwave(transactionId);
-    if(verified.status!=='successful'||verified.tx_ref!==txRef||String(verified.currency).toUpperCase()!=='RWF'||Math.abs(Number(verified.amount)-Number(intent.amount))>0.01)throw new Error('Verified payment details do not match Kredia payment intent.');
+    if(verified.status!=='successful'||verified.payment_type!=='card'||verified.tx_ref!==txRef||String(verified.currency).toUpperCase()!=='RWF'||Math.abs(Number(verified.amount)-Number(intent.amount))>0.01)throw new Error('Verified payment details do not match Kredia payment intent.');
     const claim=await col('payment_intents').findOneAndUpdate({txRef,status:'pending'},{$set:{status:'processing',providerTransactionId:String(transactionId),updatedAt:new Date()}},{returnDocument:'after'});
     if(!claim){const latest=await col('payment_intents').findOne({txRef});if(latest?.status==='paid')return {ok:true,alreadyPaid:true};throw new Error('Payment is already processing.');}
     const loan=await col('loans').findOne({_id:new ObjectId(intent.loanId),userId:intent.userId});
@@ -462,13 +465,14 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     for(const raw of rows){
       const reference=String(raw.reference||'').trim().slice(0,120),amount=roundMoney(raw.amount);
       if(!reference||!Number.isFinite(amount)||amount<=0){unmatched.push({reference,reason:'Missing reference or invalid amount'});continue;}
-      const payment=await col('payments').findOne({reference}),disbursement=payment?null:await col('disbursements').findOne({reference}),record=payment||disbursement;
+      const payment=await col('payments').findOne({reference}),disbursement=payment?null:await col('disbursements').findOne({reference}),settlement=payment||disbursement?null:await col('payment_settlements').findOne({settlementReference:reference}),record=payment||disbursement||settlement;
       if(!record){unmatched.push({reference,amount,reason:'No Kredia transaction with this reference'});continue;}
-      if(Math.abs(Number(record.amount)-amount)>.01){unmatched.push({reference,amount,reason:'Amount mismatch',expectedAmount:record.amount});continue;}
-      const type=payment?'payment':'disbursement',already=await col('reconciliation_matches').findOne({type,recordId:record._id.toString()});
+      const expected=settlement?Number(settlement.netAmount):Number(record.amount);
+      if(Math.abs(expected-amount)>.01){unmatched.push({reference,amount,reason:'Amount mismatch',expectedAmount:expected});continue;}
+      const type=payment?'payment':disbursement?'disbursement':'settlement',already=await col('reconciliation_matches').findOne({type,recordId:record._id.toString()});
       if(already){unmatched.push({reference,amount,reason:'Already reconciled'});continue;}
       await col('reconciliation_matches').insertOne({batchId,type,recordId:record._id.toString(),reference,amount,statementDate:raw.date?new Date(raw.date):null,description:String(raw.description||'').slice(0,300),matchedBy:req.user.email,matchedAt:new Date()});
-      await col(type==='payment'?'payments':'disbursements').updateOne({_id:record._id},{$set:{reconciled:true,reconciledAt:new Date(),reconciliationBatch:batchId}});
+      await col(type==='payment'?'payments':type==='disbursement'?'disbursements':'payment_settlements').updateOne({_id:record._id},{$set:{reconciled:true,reconciledAt:new Date(),reconciliationBatch:batchId}});
       matched.push({reference,amount,type});
     }
     const batch={batchId,rowCount:rows.length,matched:matched.length,unmatched:unmatched.length,matchedRows:matched,unmatchedRows:unmatched,createdBy:req.user.email,createdAt:new Date()};
