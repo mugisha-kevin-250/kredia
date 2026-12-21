@@ -467,6 +467,58 @@ app.post('/api/finance/credit-assessments/:loanId/ai-review', auth, roles('staff
     res.status(201).json({review:{...saved,id:inserted.insertedId.toString()}});
   }catch(error){console.error('AI loan review failed:',error.message);res.status(502).json({error:'Gemini could not review this file. Please try again.'})}
 });
+
+const customerProjects = () => db.collection('customer_projects');
+app.get('/api/projects', auth, roles('customer'), async (req,res) => {
+  const projects=await customerProjects().find({userId:req.user.id}).sort({updatedAt:-1}).limit(100).toArray();
+  res.json({projects:projects.map(p=>({...p,id:p._id.toString(),_id:undefined}))});
+});
+app.post('/api/projects', auth, roles('customer'), async (req,res) => {
+  const name=String(req.body?.name||'').trim(),businessType=String(req.body?.businessType||'').trim(),description=String(req.body?.description||'').trim();
+  if(name.length<3||name.length>100||businessType.length<2||businessType.length>80||description.length<10||description.length>3000)return res.status(400).json({error:'Enter a project name, business type and a description of at least 10 characters.'});
+  const now=new Date();
+  const project={userId:req.user.id,name,businessType,description,stage:'idea',goals:String(req.body?.goals||'').slice(0,2000),budget:Number(req.body?.budget)||0,location:String(req.body?.location||'Rwanda').slice(0,100),status:'active',milestones:[],tasks:[],activity:[],createdAt:now,updatedAt:now};
+  const result=await customerProjects().insertOne(project);
+  await audit(await currentUser(req),'project.created','customer_project',result.insertedId,{name,businessType});
+  res.status(201).json({project:{...project,id:result.insertedId.toString()}});
+});
+app.get('/api/projects/:id', auth, roles('customer'), async (req,res) => {
+  if(!ObjectId.isValid(req.params.id))return res.status(400).json({error:'Invalid project.'});
+  const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
+  if(!project)return res.status(404).json({error:'Project not found.'});
+  res.json({project:{...project,id:project._id.toString(),_id:undefined}});
+});
+app.patch('/api/projects/:id', auth, roles('customer'), async (req,res) => {
+  if(!ObjectId.isValid(req.params.id))return res.status(400).json({error:'Invalid project.'});
+  const allowed={name:100,businessType:80,description:3000,goals:2000,location:100,stage:40,status:20};
+  const update={updatedAt:new Date()};
+  for(const [key,max] of Object.entries(allowed))if(req.body?.[key]!==undefined)update[key]=String(req.body[key]).trim().slice(0,max);
+  if(req.body?.budget!==undefined)update.budget=Math.max(0,Number(req.body.budget)||0);
+  if(req.body?.activity){const note=String(req.body.activity).trim().slice(0,1500);if(note)update.$unused=undefined;const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});if(!project)return res.status(404).json({error:'Project not found.'});await customerProjects().updateOne({_id:project._id,userId:req.user.id},{$set:{...update,updatedAt:new Date()},$push:{activity:{$each:[{note,createdAt:new Date()}],$slice:-100}}});}
+  else {const result=await customerProjects().findOneAndUpdate({_id:new ObjectId(req.params.id),userId:req.user.id},{$set:update},{returnDocument:'after'});if(!result)return res.status(404).json({error:'Project not found.'});}
+  const saved=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
+  res.json({project:{...saved,id:saved._id.toString(),_id:undefined}});
+});
+app.post('/api/projects/:id/ai-guide', auth, roles('customer'), rateLimit({windowMs:60*1000,limit:15}), async (req,res) => {
+  if(!ObjectId.isValid(req.params.id))return res.status(400).json({error:'Invalid project.'});
+  if(!process.env.GEMINI_API_KEY)return res.status(503).json({error:'Kredia AI is not configured. The administrator must add GEMINI_API_KEY to the backend environment.'});
+  const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
+  if(!project)return res.status(404).json({error:'Project not found.'});
+  const question=String(req.body?.message||'Give me today's practical action plan.').trim().slice(0,3000);
+  const history=(project.aiHistory||[]).slice(-12).map(m=>(m.role==='user'?'Customer':'Kredia AI')+': '+String(m.text||'').slice(0,1800)).join('\n');
+  try{
+    const genAI=new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+    const model=genAI.getGenerativeModel({model:process.env.GEMINI_MODEL||'gemini-3.8-flash',systemInstruction:'You are Kredia Project Coach, an encouraging and practical day-to-day small-business startup mentor for a customer in Rwanda. Use RWF and realistic Rwanda context unless told otherwise. Help turn the selected project into a viable business through specific daily actions, low-cost experiments, customer discovery, pricing, operations, record keeping, marketing, cash flow and risk awareness. Always tailor guidance to this exact project and its stage. Give a short Today plan with 3-5 numbered actions, explain how to do each, suggest a measurable result, and end with one next question. Be honest about uncertainty; never guarantee profit, funding or loan approval. Do not give binding legal, tax or regulated financial advice; direct users to qualified local professionals for those matters. Never ask for passwords, PINs, OTPs or full card details. Do not claim to perform real-world actions on the customer behalf.'});
+    const context='SELECTED CUSTOMER PROJECT\nName: '+project.name+'\nBusiness type: '+project.businessType+'\nDescription: '+project.description+'\nStage: '+project.stage+'\nGoals: '+(project.goals||'Not specified')+'\nBudget RWF: '+project.budget+'\nLocation: '+project.location+'\nRecent activity: '+(project.activity||[]).slice(-8).map(a=>a.note).join(' | ')+'\n\nRECENT COACHING HISTORY\n'+history+'\n\nCUSTOMER REQUEST\n'+question;
+    const result=await model.generateContent(context);
+    const reply=result.response.text().trim();if(!reply)throw new Error('Empty AI response');
+    const now=new Date(),aiHistory=[...(project.aiHistory||[]),{role:'user',text:question,createdAt:now},{role:'assistant',text:reply,createdAt:now}].slice(-40);
+    await customerProjects().updateOne({_id:project._id,userId:req.user.id},{$set:{aiHistory,updatedAt:now},$push:{activity:{$each:[{note:'AI coaching session: '+question.slice(0,180),createdAt:now}],$slice:-100}}});
+    await audit(await currentUser(req),'project.ai_guidance','customer_project',project._id,{model:process.env.GEMINI_MODEL||'gemini-3.8-flash'});
+    res.json({reply,projectId:project._id.toString()});
+  }catch(error){console.error('Project AI guide failed:',error.message);res.status(502).json({error:'Kredia AI could not prepare project guidance. Please try again.'});}
+});
+
 app.post('/api/ai/chat', auth, rateLimit({ windowMs: 60 * 1000, limit: 12 }), async (req, res) => {
   const prompt = String(req.body?.message || '').trim();
   if (!prompt || prompt.length > 3000) return res.status(400).json({ error: 'Write a question of up to 3,000 characters.' });
@@ -485,7 +537,7 @@ async function start() {
   if (process.env.MONGODB_URI?.startsWith('mongodb://') || process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
     client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect(); db = client.db(process.env.DB_NAME || 'kredia');
-    await users().createIndex({ email: 1 }, { unique: true }); await pendingRegistrations().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }); await db.collection('payment_intents').createIndex({ txRef: 1 }, { unique: true }); await db.collection('repayment_schedules').createIndex({ loanId: 1, installmentNumber: 1 }, { unique: true }); await db.collection('payment_settlements').createIndex({ settlementReference: 1 }, { unique: true }); await db.collection('reconciliation_matches').createIndex({ type: 1, recordId: 1 }, { unique: true }); await db.collection('aml_cases').createIndex({ reference: 1 }, { unique: true }); await pendingRegistrations().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 }); await notifications().createIndex({ userId: 1, createdAt: -1 }); await audits().createIndex({ createdAt: -1 });
+    await users().createIndex({ email: 1 }, { unique: true }); await pendingRegistrations().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }); await db.collection('payment_intents').createIndex({ txRef: 1 }, { unique: true }); await db.collection('repayment_schedules').createIndex({ loanId: 1, installmentNumber: 1 }, { unique: true }); await db.collection('payment_settlements').createIndex({ settlementReference: 1 }, { unique: true }); await db.collection('reconciliation_matches').createIndex({ type: 1, recordId: 1 }, { unique: true }); await db.collection('aml_cases').createIndex({ reference: 1 }, { unique: true }); await pendingRegistrations().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 }); await notifications().createIndex({ userId: 1, createdAt: -1 }); await audits().createIndex({ createdAt: -1 }); await customerProjects().createIndex({ userId: 1, updatedAt: -1 });
     if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
       const email = process.env.ADMIN_EMAIL.toLowerCase().trim();
       if (!await users().findOne({ email })) await users().insertOne({ name: 'Kredia Manager', email, role: 'manager', passwordHash: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12), createdAt: new Date() });
