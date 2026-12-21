@@ -495,9 +495,27 @@ export function registerFinanceRoutes({ app, getDb, auth, roles, audit, currentU
     ]);
     res.json({period:{from,to},applications,activeLoans,payments:payments[0]||{count:0,collected:0,principal:0,interest:0},disbursements:disbursements[0]||{count:0,total:0},openAmlCases:openAml});
   });
+  app.get('/api/finance/arrears',auth,roles('staff','manager'),async(_req,res)=>{
+    const now=new Date(),rows=await col('repayment_schedules').find({dueDate:{$lt:now},$expr:{$lt:[{$add:[{$ifNull:['$principalPaid',0]},{$ifNull:['$interestPaid',0]}]},'$totalDue']}}).sort({dueDate:1}).limit(2000).toArray();
+    const installments=rows.map(r=>({loanId:r.loanId,userId:r.userId,installmentNumber:r.installmentNumber,dueDate:r.dueDate,daysPastDue:Math.max(0,Math.floor((now-new Date(r.dueDate))/86400000)),amountDue:Math.max(0,Number(r.totalDue||0)-Number(r.totalPaid||0))}));
+    const grouped=new Map();for(const x of installments){const v=grouped.get(x.loanId)||{loanId:x.loanId,userId:x.userId,overdueInstallments:0,overdueAmount:0,maxDaysPastDue:0};v.overdueInstallments++;v.overdueAmount=money(v.overdueAmount+x.amountDue);v.maxDaysPastDue=Math.max(v.maxDaysPastDue,x.daysPastDue);grouped.set(x.loanId,v)}
+    res.json({asOf:now,overdueInstallments:installments.length,overdueAmount:money(installments.reduce((a,x)=>a+x.amountDue,0)),loans:[...grouped.values()].sort((a,b)=>b.maxDaysPastDue-a.maxDaysPastDue),installments,defaultReviewThresholdDays:Number(process.env.DEFAULT_REVIEW_THRESHOLD_DAYS||90),note:'Past-due indicators are operational alerts only. No loan is automatically classified as defaulted or written off.'});
+  });
+  app.get('/api/finance/reports/export',auth,roles('staff','manager'),async(req,res)=>{
+    const from=req.query.from?new Date(req.query.from):new Date(Date.now()-30*86400000),to=req.query.to?new Date(req.query.to):new Date();
+    if(Number.isNaN(from.getTime())||Number.isNaN(to.getTime())||from>to)return res.status(400).json({error:'Invalid report date range.'});
+    const [loanRows,paymentRows,disbursementRows]=await Promise.all([col('loans').find({createdAt:{$gte:from,$lte:to}}).project({applicantName:1,applicantEmail:1,type:1,amount:1,status:1,termMonths:1,createdAt:1}).toArray(),col('payments').find({createdAt:{$gte:from,$lte:to}}).project({reference:1,loanId:1,amount:1,principalAmount:1,interestAmount:1,status:1,createdAt:1}).toArray(),col('disbursements').find({createdAt:{$gte:from,$lte:to}}).project({reference:1,loanId:1,amount:1,createdAt:1}).toArray()]);
+    const cell=v=>{let x=String(v??'');if(/^[=+@-]/.test(x))x="'"+x;return /[",\n\r]/.test(x)?'"'+x.replace(/"/g,'""')+'"':x};
+    const lines=[['record_type','reference','customer','email','loan_type','amount_rwf','status','principal_rwf','interest_rwf','term_months','created_at'].join(',')];
+    for(const l of loanRows)lines.push(['loan',l._id.toString(),l.applicantName,l.applicantEmail,l.type,l.amount,l.status,'','',l.termMonths,l.createdAt?.toISOString()].map(cell).join(','));
+    for(const p of paymentRows)lines.push(['repayment',p.reference,p.loanId,'','',p.amount,p.status,p.principalAmount,p.interestAmount,'',p.createdAt?.toISOString()].map(cell).join(','));
+    for(const d of disbursementRows)lines.push(['disbursement',d.reference,d.loanId,'','',d.amount,'recorded','','','',d.createdAt?.toISOString()].map(cell).join(','));
+    await audit(await currentUser(req),'finance.report_exported','finance_report','loan_finance',{from:from.toISOString(),to:to.toISOString(),rows:lines.length-1});
+    res.setHeader('Content-Type','text/csv; charset=utf-8');res.setHeader('Content-Disposition','attachment; filename="kredia-financial-report.csv"');res.send('\uFEFF'+lines.join('\r\n'));
+  });
   app.get('/api/finance/compliance/overview',auth,roles('manager'),async(_req,res)=>{
     const [open,investigating,reported,unverified]=await Promise.all([col('aml_cases').countDocuments({status:'open'}),col('aml_cases').countDocuments({status:'investigating'}),col('aml_cases').countDocuments({status:'reported'}),col('documents').countDocuments({status:{$ne:'verified'}})]);
-    res.json({aml:{open,investigating,reported},documentsNeedingReview:unverified,limitations:'Screening alerts only; no external sanctions, PEP, credit bureau or statutory reporting provider is connected.'});
+    res.json({aml:{open,investigating,reported},documentsNeedingReview:unverified,limitations:'Screening alerts only; no external sanctions, PEP, credit bureau or statutory reporting provider is connected. No automated deletion of loan or accounting records is performed; retention periods must follow an approved legal and institutional schedule.'});
   });
 
   function clientSession() {
