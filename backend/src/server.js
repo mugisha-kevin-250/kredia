@@ -20,9 +20,17 @@ const allowedOrigins = (process.env.CORS_ORIGINS || process.env.FRONTEND_URL || 
 let db;
 let client;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 8 * 1024 * 1024 }, fileFilter: (_req, file, cb) => {
-  const ok = ['application/pdf','image/jpeg','image/png','image/webp','image/gif'].includes(file.mimetype);
+  const ok = ['application/pdf','image/jpeg','image/png','image/webp'].includes(file.mimetype);
   cb(ok ? null : new Error('Only PDF, JPG, PNG and WEBP files are accepted.'), ok);
 }});
+function validDocumentSignature(file) {
+  const b=file?.buffer;if(!b||!b.length)return false;
+  if(file.mimetype==='application/pdf')return b.subarray(0,5).toString()==='%PDF-';
+  if(file.mimetype==='image/jpeg')return b[0]===0xff&&b[1]===0xd8&&b[2]===0xff;
+  if(file.mimetype==='image/png')return b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]));
+  if(file.mimetype==='image/webp')return b.subarray(0,4).toString()==='RIFF'&&b.subarray(8,12).toString()==='WEBP';
+  return false;
+}
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
 app.use(cors({ origin(origin, cb) { if (!origin || allowedOrigins.includes(origin)) return cb(null, true); cb(new Error('Origin not allowed')); }, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
@@ -94,7 +102,11 @@ async function sendLoanStatusEmail(loan, status, note='') {
   }
   const text = `Hello ${loan.applicantName || 'Customer'},\n\n${message}${note ? `\n\nBank review note: ${note}` : ''}\n\nKredia`;
   const html = `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#17233d"><h2>Hello ${name},</h2><p>${escapeHtml(message)}</p>${safeNote ? `<p><strong>Bank review note:</strong> ${safeNote}</p>` : ''}<p>For your safety, use only the bank's official branch and contact channels. Never send fees or passwords to an individual.</p><p>Regards,<br/>Kredia</p></div>`;
-  return sendMailjetEmail({to,name:loan.applicantName,subject,text,html});
+  const emailSent=await sendMailjetEmail({to,name:loan.applicantName,subject,text,html});
+  if(process.env.TWILIO_ACCOUNT_SID&&process.env.TWILIO_AUTH_TOKEN&&process.env.TWILIO_FROM_NUMBER&&loan.applicantPhone){
+    try{const body=new URLSearchParams({To:loan.applicantPhone,From:process.env.TWILIO_FROM_NUMBER,Body:`Kredia: ${message}`});const auth=Buffer.from(`${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`).toString('base64');const response=await fetch(`https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`,{method:'POST',headers:{Authorization:`Basic ${auth}`,'Content-Type':'application/x-www-form-urlencoded'},body});if(!response.ok)console.error('Twilio SMS failed:',response.status,await response.text());}catch(error){console.error('Twilio SMS request failed:',error.message)}
+  }
+  return emailSent;
 }
 
 async function audit(actor, action, targetType, targetId, details = {}) {
@@ -154,6 +166,15 @@ app.post('/api/auth/logout', (_req, res) => { res.clearCookie('kredia_session');
 app.get('/api/auth/me', auth, async (req, res) => { const user = await currentUser(req); if (!user) return res.status(401).json({ error: 'Account not found.' }); res.json({ user: cleanUser(user) }); });
 
 
+app.get('/api/notifications', auth, async (req, res) => {
+  const rows=await notifications().find({userId:req.user.id}).sort({createdAt:-1}).limit(100).toArray();
+  res.json({notifications:rows.map(n=>({...n,id:n._id.toString(),_id:undefined})),unread:rows.filter(n=>!n.readAt).length});
+});
+app.patch('/api/notifications/:id/read', auth, async (req,res) => {
+  if(!ObjectId.isValid(req.params.id))return res.status(400).json({error:'Invalid notification.'});
+  const result=await notifications().updateOne({_id:new ObjectId(req.params.id),userId:req.user.id,readAt:null},{$set:{readAt:new Date()}});
+  res.json({ok:true,modified:result.modifiedCount});
+});
 app.get('/api/branding', async (_req, res) => {
   const saved = await settings().findOne({ _id: 'global_branding' });
   res.json({ name: saved?.name || 'Kredia', logo: saved?.logoDataUrl || '' });
@@ -172,6 +193,7 @@ app.put('/api/branding', auth, roles('manager'), async (req, res) => {
 
 const announcements = () => db.collection('announcements');
 const supportChats = () => db.collection('support_chats');
+const notifications = () => db.collection('notifications');
 
 app.get('/api/announcements', async (_req, res) => {
   const list = await announcements().find({}).sort({ pinned: -1, publishedAt: -1 }).limit(100).toArray();
@@ -309,6 +331,7 @@ app.post('/api/loans', auth, upload.array('documents', 5), async (req, res) => {
   const n = Number(amount), term = Number(termMonths), income = Number(monthlyIncome);
   if (!['personal','business','education','emergency'].includes(type) || !Number.isFinite(n) || n < 50000 || n > 100000000 || !Number.isInteger(term) || term < 1 || term > 60 || !purpose?.trim() || !Number.isFinite(income) || income < 0) return res.status(400).json({ error: 'Check the loan details and try again.' });
   const applicant = await currentUser(req), files = req.files || [];
+  if (files.some(file => !validDocumentSignature(file))) return res.status(400).json({ error: 'One of the uploaded files is not a valid PDF, JPG, PNG or WEBP document.' });
   const doc = { userId: req.user.id, applicantName: applicant?.name || '', applicantEmail: req.user.email, type, amount: n, purpose: purpose.trim().slice(0, 1000), termMonths: term, monthlyIncome: income, businessName: String(businessName || '').slice(0, 120), status: 'submitted', staffNote: '', documentIds: [], createdAt: new Date(), updatedAt: new Date() };
   const result = await loans().insertOne(doc);
   if (files.length) { const records = files.map(file => ({ userId: req.user.id, ownerEmail: req.user.email, loanId: result.insertedId.toString(), kind: 'loan_supporting', originalName: file.originalname.replace(/[\\/]/g, '_').slice(0, 160), mimeType: file.mimetype, size: file.size, data: file.buffer, status: 'pending', uploadedAt: new Date(), reviewedAt: null, reviewer: null, reviewNote: '' })); const inserted = await documents().insertMany(records); doc.documentIds = Object.values(inserted.insertedIds).map(id => id.toString()); await loans().updateOne({ _id: result.insertedId }, { $set: { documentIds: doc.documentIds } }); }
@@ -360,15 +383,17 @@ app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, r
   if (!result) return res.status(404).json({ error: 'Loan not found.' });
   await db.collection('loan_reviews').insertOne({ loanId: req.params.id, actorId: req.user.id, actorEmail: req.user.email, actorRole: req.user.role, status, note, createdAt: new Date() });
   await audit(await currentUser(req), 'loan.status_changed', 'loan', req.params.id, { status });
+  await notifications().insertOne({ userId: existingLoan.userId, title: 'Loan application update', message: `Your ${existingLoan.type} loan application status is now ${status.replaceAll('_',' ')}.${note ? ' Bank note: '+note : ''}`, type: 'loan', targetId: req.params.id, readAt: null, createdAt: new Date() });
   if (existingLoan.status !== status && ['approved','rejected','more_information'].includes(status)) {
-    const applicant = await users().findOne({ _id: new ObjectId(existingLoan.userId) }, { projection: { name: 1, email: 1 } });
-    void sendLoanStatusEmail({ ...existingLoan, applicantEmail: applicant?.email || existingLoan.applicantEmail, applicantName: applicant?.name || '' }, status, note);
+    const applicant = await users().findOne({ _id: new ObjectId(existingLoan.userId) }, { projection: { name: 1, email: 1, phone: 1 } });
+    void sendLoanStatusEmail({ ...existingLoan, applicantEmail: applicant?.email || existingLoan.applicantEmail, applicantName: applicant?.name || '', applicantPhone: applicant?.phone || '' }, status, note);
   }
   res.json({ loan: result });
 });
 
 app.post('/api/documents', auth, upload.single('file'), async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'Choose a document to upload.' });
+  if (!validDocumentSignature(req.file)) return res.status(400).json({ error: 'The file contents do not match its declared PDF or image type. Please choose a valid document.' });
   const kind = String(req.body.kind || 'supporting').slice(0, 50);
   const record = { userId: req.user.id, ownerEmail: req.user.email, kind, originalName: req.file.originalname.replace(/[\\/]/g, '_').slice(0, 160), mimeType: req.file.mimetype, size: req.file.size, data: req.file.buffer, status: 'pending', uploadedAt: new Date(), reviewedAt: null, reviewer: null, reviewNote: '' };
   const result = await documents().insertOne(record); await audit(await currentUser(req), 'document.uploaded', 'document', result.insertedId, { kind, size: record.size });
@@ -392,7 +417,9 @@ app.patch('/api/documents/:id/review', auth, roles('staff','manager'), async (re
   const update = { status, reviewNote: String(reviewNote || '').slice(0, 1500), reviewer: req.user.email, reviewedAt: new Date() };
   const result = await documents().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: update }, { returnDocument: 'after', projection: { data: 0 } });
   if (!result) return res.status(404).json({ error: 'Document not found.' });
-  await audit(await currentUser(req), 'document.reviewed', 'document', req.params.id, { status }); res.json({ document: result });
+  await audit(await currentUser(req), 'document.reviewed', 'document', req.params.id, { status });
+  await notifications().insertOne({ userId: result.userId, title: 'Document review update', message: `Your ${result.kind || 'supporting'} document was marked ${status.replaceAll('_',' ')}.${update.reviewNote ? ' Review note: '+update.reviewNote : ''}`, type: 'document', targetId: req.params.id, readAt: null, createdAt: new Date() });
+  res.json({ document: result });
 });
 
 app.get('/api/staff/users', auth, roles('staff','manager'), async (_req, res) => {
@@ -417,6 +444,29 @@ app.get('/api/staff/audit', auth, roles('manager'), async (_req, res) => {
   res.json({ logs: list.map(a => ({ ...a, id: a._id.toString(), _id: undefined })) });
 });
 
+app.post('/api/finance/credit-assessments/:loanId/ai-review', auth, roles('staff','manager'), rateLimit({windowMs:60*1000,limit:10}), async (req,res) => {
+  if(!ObjectId.isValid(req.params.loanId))return res.status(400).json({error:'Invalid loan ID.'});
+  if(!process.env.GEMINI_API_KEY)return res.status(503).json({error:'Gemini is not configured.'});
+  const loan=await loans().findOne({_id:new ObjectId(req.params.loanId)});
+  if(!loan)return res.sendStatus(404);
+  const [docs,history,latest]=await Promise.all([
+    documents().find({userId:loan.userId},{projection:{kind:1,status:1,reviewNote:1}}).toArray(),
+    loans().find({userId:loan.userId,_id:{$ne:loan._id}},{projection:{status:1,amount:1,paidPrincipal:1,createdAt:1}}).toArray(),
+    db.collection('credit_assessments').find({loanId:req.params.loanId}).sort({createdAt:-1}).limit(1).next()
+  ]);
+  if(!latest)return res.status(409).json({error:'Run the existing credit assessment first so Gemini can explain its evidence.'});
+  try{
+    const model=new GoogleGenerativeAI(process.env.GEMINI_API_KEY).getGenerativeModel({model:process.env.GEMINI_MODEL||'gemini-3.8-flash',systemInstruction:'You are an internal loan-file review assistant. Summarize only the supplied facts, identify missing evidence and questions for a qualified human underwriter. Do not make an approval, rejection, eligibility, creditworthiness or pricing decision. Do not infer sensitive personal characteristics. Never invent facts, legal rules or bureau data. Clearly label unknown information. Return concise JSON with summary, strengths (array), concerns (array), missingDocuments (array), questionsForOfficer (array), limitations.'});
+    const evidence={loan:{type:loan.type,amount:loan.amount,termMonths:loan.termMonths,monthlyIncome:loan.monthlyIncome,purpose:loan.purpose,businessName:loan.businessName||''},documentStatuses:docs.map(d=>({kind:d.kind,status:d.status,reviewNote:d.reviewNote||''})),priorLoanStatuses:history.map(h=>h.status),rulesBasedAssessment:{score:latest.score,riskBand:latest.riskBand,debtToIncomeRatio:latest.debtToIncomeRatio,estimatedMonthlyPayment:latest.estimatedMonthlyPayment,factors:latest.factors,limitations:latest.limitations}};
+    const result=await model.generateContent(JSON.stringify(evidence));
+    const raw=result.response.text().replace(/^\s*```json\s*/i,'').replace(/\s*```\s*$/,'');
+    let review;try{review=JSON.parse(raw)}catch{review={summary:raw.slice(0,5000),strengths:[],concerns:[],missingDocuments:[],questionsForOfficer:[],limitations:'AI output could not be parsed as structured JSON. Human review is required.'}}
+    const saved={loanId:req.params.loanId,assessmentId:latest._id.toString(),review,createdBy:req.user.email,createdAt:new Date(),model:process.env.GEMINI_MODEL||'gemini-3.8-flash',disclaimer:'AI-generated decision support only. Not a credit decision. Authorized staff must independently verify evidence and decide.'};
+    const inserted=await db.collection('ai_loan_reviews').insertOne(saved);
+    await audit(await currentUser(req),'finance.ai_loan_review_created','loan',req.params.loanId,{assessmentId:saved.assessmentId,reviewId:inserted.insertedId.toString()});
+    res.status(201).json({review:{...saved,id:inserted.insertedId.toString()}});
+  }catch(error){console.error('AI loan review failed:',error.message);res.status(502).json({error:'Gemini could not review this file. Please try again.'})}
+});
 app.post('/api/ai/chat', auth, rateLimit({ windowMs: 60 * 1000, limit: 12 }), async (req, res) => {
   const prompt = String(req.body?.message || '').trim();
   if (!prompt || prompt.length > 3000) return res.status(400).json({ error: 'Write a question of up to 3,000 characters.' });
@@ -435,7 +485,7 @@ async function start() {
   if (process.env.MONGODB_URI?.startsWith('mongodb://') || process.env.MONGODB_URI?.startsWith('mongodb+srv://')) {
     client = new MongoClient(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
     await client.connect(); db = client.db(process.env.DB_NAME || 'kredia');
-    await users().createIndex({ email: 1 }, { unique: true }); await pendingRegistrations().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }); await db.collection('payment_intents').createIndex({ txRef: 1 }, { unique: true }); await db.collection('repayment_schedules').createIndex({ loanId: 1, installmentNumber: 1 }, { unique: true }); await db.collection('payment_settlements').createIndex({ settlementReference: 1 }, { unique: true }); await db.collection('reconciliation_matches').createIndex({ type: 1, recordId: 1 }, { unique: true }); await db.collection('aml_cases').createIndex({ reference: 1 }, { unique: true }); await pendingRegistrations().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 });
+    await users().createIndex({ email: 1 }, { unique: true }); await pendingRegistrations().createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }); await db.collection('payment_intents').createIndex({ txRef: 1 }, { unique: true }); await db.collection('repayment_schedules').createIndex({ loanId: 1, installmentNumber: 1 }, { unique: true }); await db.collection('payment_settlements').createIndex({ settlementReference: 1 }, { unique: true }); await db.collection('reconciliation_matches').createIndex({ type: 1, recordId: 1 }, { unique: true }); await db.collection('aml_cases').createIndex({ reference: 1 }, { unique: true }); await pendingRegistrations().createIndex({ email: 1 }, { unique: true }); await loans().createIndex({ userId: 1, createdAt: -1 }); await documents().createIndex({ userId: 1, uploadedAt: -1 }); await notifications().createIndex({ userId: 1, createdAt: -1 }); await audits().createIndex({ createdAt: -1 });
     if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
       const email = process.env.ADMIN_EMAIL.toLowerCase().trim();
       if (!await users().findOne({ email })) await users().insertOne({ name: 'Kredia Manager', email, role: 'manager', passwordHash: await bcrypt.hash(process.env.ADMIN_PASSWORD, 12), createdAt: new Date() });
