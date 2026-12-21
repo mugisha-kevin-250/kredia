@@ -494,7 +494,7 @@ app.patch('/api/projects/:id', auth, roles('customer'), async (req,res) => {
   const update={updatedAt:new Date()};
   for(const [key,max] of Object.entries(allowed))if(req.body?.[key]!==undefined)update[key]=String(req.body[key]).trim().slice(0,max);
   if(req.body?.budget!==undefined)update.budget=Math.max(0,Number(req.body.budget)||0);
-  if(req.body?.activity){const note=String(req.body.activity).trim().slice(0,1500);if(note)update.$unused=undefined;const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});if(!project)return res.status(404).json({error:'Project not found.'});await customerProjects().updateOne({_id:project._id,userId:req.user.id},{$set:{...update,updatedAt:new Date()},$push:{activity:{$each:[{note,createdAt:new Date()}],$slice:-100}}});}
+  if(req.body?.activity){const note=String(req.body.activity).trim().slice(0,1500);const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});if(!project)return res.status(404).json({error:'Project not found.'});await customerProjects().updateOne({_id:project._id,userId:req.user.id},{$set:{...update,updatedAt:new Date()},$push:{activity:{$each:[{note,createdAt:new Date()}],$slice:-100}}});}
   else {const result=await customerProjects().findOneAndUpdate({_id:new ObjectId(req.params.id),userId:req.user.id},{$set:update},{returnDocument:'after'});if(!result)return res.status(404).json({error:'Project not found.'});}
   const saved=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
   res.json({project:{...saved,id:saved._id.toString(),_id:undefined}});
@@ -504,7 +504,7 @@ app.post('/api/projects/:id/ai-guide', auth, roles('customer'), rateLimit({windo
   if(!process.env.GEMINI_API_KEY)return res.status(503).json({error:'Kredia AI is not configured. The administrator must add GEMINI_API_KEY to the backend environment.'});
   const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
   if(!project)return res.status(404).json({error:'Project not found.'});
-  const question=String(req.body?.message||'Give me today's practical action plan.').trim().slice(0,3000);
+  const question=String(req.body?.message||"Give me today's practical action plan.").trim().slice(0,3000);
   const history=(project.aiHistory||[]).slice(-12).map(m=>(m.role==='user'?'Customer':'Kredia AI')+': '+String(m.text||'').slice(0,1800)).join('\n');
   try{
     const genAI=new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
