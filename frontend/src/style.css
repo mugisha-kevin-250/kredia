@@ -88,3 +88,23 @@
 .loan-review-docs a{display:inline-flex;align-items:center;gap:6px;text-decoration:none;padding:9px 12px;white-space:nowrap}
 .loan-review-decision .action-row{margin-bottom:14px}
 @media(max-width:650px){.loan-review-fullscreen>header{padding:15px;align-items:flex-start}.loan-review-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.loan-review-grid>div{padding:12px}.loan-review-docs>div{align-items:flex-start;flex-direction:column}.loan-review-content{padding:14px}.loan-review-content>section{padding:15px}}
+
+/* Reporting, risk monitoring and customer notifications */
+.notification-list{display:grid;gap:0}
+.notification-item{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:17px 4px;border-bottom:1px solid #edf0f4}
+.notification-item:last-child{border-bottom:0}
+.notification-item.unread{background:#f2faf6;padding:17px 13px;border-radius:10px}
+.notification-item p{font-size:12px;line-height:1.7;color:#66758a;margin:6px 0}
+.notification-item small{font-size:10px;color:#8793a5}
+.loan-document-checklist{background:#fff;border:1px solid #e5ebf1;border-radius:12px;padding:20px;margin:14px 0}
+.loan-document-checklist>div{display:flex;justify-content:space-between;align-items:center;padding:9px 0;border-bottom:1px solid #edf0f4;text-transform:capitalize;font-size:12px}
+.loan-document-checklist .fine{margin:12px 0 0}
+.loan-ai-review{background:#f6f9fc;border:1px solid #e2eaf0;border-radius:12px;padding:18px;margin:14px 0}
+.loan-ai-review .action-row{justify-content:space-between;align-items:center}
+.loan-ai-review h3{margin:0 0 5px}
+.ai-review-result{margin-top:14px;background:#fff;border:1px solid #e5ebf1;border-radius:10px;padding:15px}
+.ai-review-result p,.ai-review-result li{font-size:12px;line-height:1.75;color:#58677c}
+.ai-review-result ul{margin:7px 0 12px;padding-left:20px}
+.ai-review-result small{font-size:10px;color:#8793a5}
+@media(max-width:650px){.notification-item{align-items:flex-start;flex-direction:column}.loan-ai-review .action-row{align-items:flex-start;flex-direction:column}.loan-ai-review .action-row button{width:100%}}
+@media print{.sidebar,.topbar,.action-row button{display:none!important}.main{width:100%!important}.panel{break-inside:avoid}}
