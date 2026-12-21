@@ -148,3 +148,76 @@
 .project-activity>div small{font-size:9px;color:#8995a6}
 @media(max-width:850px){.project-workspace{grid-template-columns:1fr}.project-list{position:static}.project-progress{grid-template-columns:1fr}.project-progress button{justify-self:start}}
 @media(max-width:600px){.project-heading{flex-direction:column}.project-heading h2{font-size:20px}.project-coach-head .powered{display:none}.project-prompts{margin-right:-5px}.project-conversation{min-height:200px;max-height:400px}.project-main{padding:14px}}
+
+
+/* Customer portal readability and typography refinement */
+.app-shell .sidebar .workspace-label{font-size:11px;color:#a9b8ce;letter-spacing:1.7px}
+.app-shell .sidebar .nav-item{font-size:14px;line-height:1.35;font-weight:650;min-height:44px;color:#d0d9e8}
+.app-shell .sidebar .nav-item svg{width:19px;height:19px;flex:none}
+.app-shell .sidebar .nav-item:hover,.app-shell .sidebar .nav-item.selected{color:#fff}
+.app-shell .sidebar .help-card b{font-size:14px;color:#fff}
+.app-shell .sidebar .help-card span{font-size:12px;line-height:1.55;color:#d0d9e8}
+.app-shell .sidebar .help-card button{font-size:13px}
+.app-shell .sidebar .profile b{font-size:13px}
+.app-shell .sidebar .profile small{font-size:11px;color:#c1ccdc}
+.app-shell .topbar>div:first-child{font-size:14px;color:#263653}
+.app-shell .topbar .crumb{color:#687991}
+.app-shell .topbar .secure{font-size:12px;color:#53657d}
+.app-shell .content{padding-top:38px}
+.app-shell .welcome-row .eyebrow,.app-shell .page-title .eyebrow{font-size:11px;letter-spacing:1.55px;color:#176e57}
+.app-shell .welcome-row h1{font-size:clamp(30px,3vw,38px);line-height:1.2;color:#14243d}
+.app-shell .welcome-row p,.app-shell .page-title p{font-size:14px;line-height:1.65;color:#53647b}
+.app-shell .stat-card{padding:20px;gap:10px}
+.app-shell .stat-label{font-size:12px;line-height:1.45;font-weight:650;color:#465a73}
+.app-shell .stat-card>b{font-size:clamp(22px,2vw,27px);color:#14243d}
+.app-shell .stat-card>small{font-size:11px;line-height:1.5;color:#53647b}
+.app-shell .panel-head h3,.app-shell .panel h3{font-size:17px;line-height:1.4;color:#172944}
+.app-shell .panel-head p{font-size:12px;line-height:1.55;color:#596a80}
+.app-shell .text-btn{font-size:13px;font-weight:750;color:#176e57}
+.app-shell .loan-info b{font-size:13px;color:#172944}
+.app-shell .loan-info span,.app-shell .loan-info small{font-size:12px;line-height:1.5;color:#53647b}
+.app-shell .status{font-size:11px;padding:6px 10px}
+.app-shell .feature-panel{background:linear-gradient(145deg,#142443,#1b3457);color:#fff}
+.app-shell .feature-panel .eyebrow{font-size:11px;color:#8be7c7}
+.app-shell .feature-panel h3{font-size:22px;line-height:1.4;color:#fff;max-width:310px}
+.app-shell .feature-panel p{font-size:13px;line-height:1.8;color:#e0e8f3;max-width:330px}
+.app-shell .feature-panel .primary{font-size:13px}
+.app-shell .quick{padding:17px;gap:9px;min-height:125px}
+.app-shell .quick b{font-size:13px;line-height:1.45;color:#172944}
+.app-shell .quick small{font-size:12px;line-height:1.5;color:#53647b}
+.app-shell .quick>svg{width:18px;height:18px}
+.app-shell .quick>span svg{width:21px;height:21px}
+.app-shell .footer{font-size:11px;color:#63738a}
+.app-shell .muted{font-size:12px;color:#596a80}
+.app-shell .page-title h1{font-size:clamp(27px,2.5vw,34px);line-height:1.25;color:#172944}
+.app-shell .panel p,.app-shell .panel li{color:#465970}
+.app-shell .feature-panel p{color:#e0e8f3}
+.app-shell .empty b,.app-shell .support-empty b{font-size:15px;color:#172944}
+.app-shell .empty p,.app-shell .support-empty span{font-size:12px;line-height:1.7;color:#53647b}
+.app-shell .support-empty{color:#53647b}
+.app-shell button:focus-visible,.app-shell a:focus-visible{outline:3px solid #42b994;outline-offset:3px}
+@media(max-width:1050px){
+ .app-shell .stats-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .app-shell .quick-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:640px){
+ .app-shell .content{padding:22px 15px 18px}
+ .app-shell .welcome-row{align-items:flex-start;gap:14px;flex-direction:column}
+ .app-shell .welcome-row h1{font-size:29px}
+ .app-shell .welcome-row p,.app-shell .page-title p{font-size:13px}
+ .app-shell .stat-card{padding:15px}
+ .app-shell .stat-label{font-size:11px}
+ .app-shell .stat-card>small{font-size:10px}
+ .app-shell .columns{grid-template-columns:1fr}
+ .app-shell .panel{padding:16px}
+ .app-shell .panel-head h3,.app-shell .panel h3{font-size:16px}
+ .app-shell .panel-head p{font-size:11px}
+ .app-shell .quick{min-height:118px;padding:13px}
+ .app-shell .quick b{font-size:12px}
+ .app-shell .quick small{font-size:11px}
+ .app-shell .feature-panel h3{font-size:20px}
+ .app-shell .feature-panel p{font-size:12px}
+ .app-shell .loan-info b{font-size:12px}
+ .app-shell .loan-info span,.app-shell .loan-info small{font-size:11px}
+ .app-shell .status{font-size:10px}
+}
