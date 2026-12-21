@@ -62,3 +62,29 @@
 
 .support-voice-controls{align-items:center;padding:12px 14px;border-top:1px solid #edf0f4;border-bottom:1px solid #edf0f4;margin:0}.support-voice-controls .muted{font-size:10px}.support-voice-controls button{display:inline-flex;align-items:center;gap:7px}.support-chat audio{width:100%;max-height:38px;background:#f5f8fb}.auth-card input[inputmode="numeric"]{font-size:22px;letter-spacing:8px;text-align:center;font-weight:800}.auth-card .notice{font-size:11px;line-height:1.7}
 @media(max-width:640px){.support-voice-controls{gap:8px}.support-voice-controls button{font-size:10px;padding:9px}.support-voice-controls .muted{width:100%}}
+
+/* Loan attachments and full-screen application review */
+.loan-document-upload{display:grid;gap:7px;padding:18px;border:1px dashed #aebdca;border-radius:12px;background:#f8fbfd;color:#176c56;cursor:pointer}
+.loan-document-upload span,.loan-document-upload small{font-size:11px;color:#718096;font-weight:400}
+.loan-document-upload input{margin-top:5px;max-width:100%}
+.loan-review-overlay{position:fixed;inset:0;z-index:10000;background:#101b2bd9;display:flex;justify-content:center;padding:0}
+.loan-review-fullscreen{width:100%;height:100%;background:#f5f7fa;display:flex;flex-direction:column;overflow:hidden}
+.loan-review-fullscreen>header{display:flex;justify-content:space-between;align-items:center;gap:18px;padding:22px clamp(18px,4vw,58px);background:#fff;border-bottom:1px solid #e4eaf0}
+.loan-review-fullscreen>header h2{font:800 clamp(20px,3vw,30px) Manrope;margin:5px 0;color:#172944}
+.loan-review-fullscreen>header p{font-size:12px;color:#8290a4;margin:0}
+.loan-review-content{width:min(1100px,100%);margin:0 auto;padding:28px clamp(16px,4vw,42px) 60px;overflow:auto}
+.loan-review-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-bottom:28px}
+.loan-review-grid>div{display:grid;gap:7px;background:#fff;border:1px solid #e5ebf1;border-radius:12px;padding:16px}
+.loan-review-grid small,.loan-review-docs small{font-size:10px;color:#8491a5;text-transform:uppercase;letter-spacing:.5px}
+.loan-review-grid b{font-size:14px;color:#172944}
+.loan-review-content>section{background:#fff;border:1px solid #e5ebf1;border-radius:12px;padding:20px;margin:14px 0}
+.loan-review-content h3{font:800 15px Manrope;color:#172944;margin:0 0 14px}
+.loan-review-purpose{font-size:14px;line-height:1.9;white-space:pre-wrap;color:#43536b}
+.loan-review-docs{display:grid;gap:10px}
+.loan-review-docs>div{display:flex;justify-content:space-between;align-items:center;gap:14px;padding:13px;border:1px solid #e8edf2;border-radius:10px}
+.loan-review-docs>div>span{display:grid;grid-template-columns:22px 1fr;gap:4px;align-items:center;min-width:0}
+.loan-review-docs>div>span small{grid-column:2}
+.loan-review-docs>div>span b{font-size:12px;overflow-wrap:anywhere}
+.loan-review-docs a{display:inline-flex;align-items:center;gap:6px;text-decoration:none;padding:9px 12px;white-space:nowrap}
+.loan-review-decision .action-row{margin-bottom:14px}
+@media(max-width:650px){.loan-review-fullscreen>header{padding:15px;align-items:flex-start}.loan-review-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.loan-review-grid>div{padding:12px}.loan-review-docs>div{align-items:flex-start;flex-direction:column}.loan-review-content{padding:14px}.loan-review-content>section{padding:15px}}
