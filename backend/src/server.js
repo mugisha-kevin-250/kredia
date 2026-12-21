@@ -245,6 +245,28 @@ app.post('/api/support/chat', auth, async (req, res) => {
   res.status(201).json({ thread });
 });
 
+app.post('/api/support/chats/:customerId/ai-answer', auth, roles('manager'), rateLimit({ windowMs: 60 * 1000, limit: 20 }), async (req, res) => {
+  const customerId = String(req.params.customerId || '');
+  if (!ObjectId.isValid(customerId)) return res.status(400).json({ error: 'Select a valid customer conversation.' });
+  if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'Gemini is not configured. Add GEMINI_API_KEY to the kredia-api environment in Render, then redeploy the backend.' });
+  const customer = await users().findOne({ _id: new ObjectId(customerId), role: 'customer' });
+  if (!customer) return res.status(404).json({ error: 'Customer account not found.' });
+  const thread = await supportChats().findOne({ _id: customerId });
+  if (!thread?.messages?.length) return res.status(400).json({ error: 'There are no customer messages to answer yet.' });
+  try {
+    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+    const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-2.0-flash', systemInstruction: 'You are a Kredia customer-support assistant writing on behalf of the Kredia support team. Answer politely and clearly using only the conversation context. Use RWF where relevant. Never promise loan approval, disbursement or guaranteed rates. Never ask for passwords, PINs, full card numbers or one-time codes. For account-specific or regulated decisions, say authorized staff must confirm. Do not invent account data or policies. Do not mention AI, Gemini, automation or that this reply was generated.' });
+    const history = thread.messages.slice(-16).map(m => `${m.senderRole === 'customer' ? 'Customer' : 'Kredia support'}: ${String(m.text || '').slice(0, 2000)}`).join('\n');
+    const result = await model.generateContent('Write the next support reply to this conversation.\n\n' + history);
+    const reply = result.response.text().trim();
+    if (!reply) throw new Error('Gemini returned an empty response.');
+    const item = { id: new ObjectId().toString(), senderId: req.user.id, senderName: 'Kredia Support', senderRole: 'manager', text: reply.slice(0, 4000), sentAt: new Date(), aiAssisted: true };
+    await supportChats().updateOne({ _id: customerId }, { $set: { updatedAt: new Date(), lastMessage: item.text, unreadForCustomer: true, unreadForManager: false }, $push: { messages: item } });
+    await audit(await currentUser(req), 'support.ai_reply_sent', 'support_chat', customerId, { model: process.env.GEMINI_MODEL || 'gemini-2.0-flash' });
+    res.status(201).json({ thread: await supportChats().findOne({ _id: customerId }), message: 'Reply sent.' });
+  } catch (error) { console.error('Kredia support Gemini error:', error.message); res.status(502).json({ error: 'Gemini could not prepare a reply. Please try again or respond manually.' }); }
+});
+
 app.get('/api/support/chats/:customerId/voice', auth, roles('staff','manager'), async (req, res) => {
   const thread = await supportChats().findOne({ _id: req.params.customerId }, { projection: { voiceEvents: 1 } });
   res.json({ events: thread?.voiceEvents || [] });
@@ -282,13 +304,16 @@ app.get('/api/dashboard', auth, async (req, res) => {
   ]);
   res.json({ loans: loanList.map(l => ({ ...l, id: l._id.toString(), _id: undefined })), documentCount: docCount, pendingDocuments: pendingDocs, customers: usersCount });
 });
-app.post('/api/loans', auth, async (req, res) => {
+app.post('/api/loans', auth, upload.array('documents', 5), async (req, res) => {
   const { type, amount, purpose, termMonths, monthlyIncome, businessName } = req.body || {};
   const n = Number(amount), term = Number(termMonths), income = Number(monthlyIncome);
   if (!['personal','business','education','emergency'].includes(type) || !Number.isFinite(n) || n < 50000 || n > 100000000 || !Number.isInteger(term) || term < 1 || term > 60 || !purpose?.trim() || !Number.isFinite(income) || income < 0) return res.status(400).json({ error: 'Check the loan details and try again.' });
-  const doc = { userId: req.user.id, applicantEmail: req.user.email, type, amount: n, purpose: purpose.trim().slice(0, 1000), termMonths: term, monthlyIncome: income, businessName: String(businessName || '').slice(0, 120), status: 'submitted', staffNote: '', createdAt: new Date(), updatedAt: new Date() };
-  const result = await loans().insertOne(doc); await audit(await currentUser(req), 'loan.submitted', 'loan', result.insertedId);
-  res.status(201).json({ loan: { ...doc, id: result.insertedId.toString() } });
+  const applicant = await currentUser(req), files = req.files || [];
+  const doc = { userId: req.user.id, applicantName: applicant?.name || '', applicantEmail: req.user.email, type, amount: n, purpose: purpose.trim().slice(0, 1000), termMonths: term, monthlyIncome: income, businessName: String(businessName || '').slice(0, 120), status: 'submitted', staffNote: '', documentIds: [], createdAt: new Date(), updatedAt: new Date() };
+  const result = await loans().insertOne(doc);
+  if (files.length) { const records = files.map(file => ({ userId: req.user.id, ownerEmail: req.user.email, loanId: result.insertedId.toString(), kind: 'loan_supporting', originalName: file.originalname.replace(/[\\/]/g, '_').slice(0, 160), mimeType: file.mimetype, size: file.size, data: file.buffer, status: 'pending', uploadedAt: new Date(), reviewedAt: null, reviewer: null, reviewNote: '' })); const inserted = await documents().insertMany(records); doc.documentIds = Object.values(inserted.insertedIds).map(id => id.toString()); await loans().updateOne({ _id: result.insertedId }, { $set: { documentIds: doc.documentIds } }); }
+  await audit(applicant, 'loan.submitted', 'loan', result.insertedId, { documents: files.length });
+  res.status(201).json({ loan: { ...doc, id: result.insertedId.toString() }, uploadedDocuments: files.length });
 });
 app.patch('/api/loans/:id/terms', auth, roles('manager'), async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
