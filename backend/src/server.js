@@ -118,6 +118,27 @@ function auth(req, res, next) {
   catch { res.status(401).json({ error: 'Please sign in to continue.' }); }
 }
 function roles(...allowed) { return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ error: 'You do not have permission to do that.' }); }
+async function generateKrediaGeminiText(prompt, systemInstruction) {
+  if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not configured on the Kredia backend.');
+  const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+  const configured = String(process.env.GEMINI_MODEL || '').trim();
+  const models = [...new Set([configured, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+  let lastError;
+  for (const modelName of models) {
+    try {
+      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction });
+      const result = await model.generateContent(prompt);
+      const responseText = result.response.text().trim();
+      if (!responseText) throw new Error('Gemini returned an empty response.');
+      return { text: responseText, model: modelName };
+    } catch (error) {
+      lastError = error;
+      console.error('Kredia Gemini model failed:', modelName, error.message);
+    }
+  }
+  throw lastError || new Error('No Gemini model was available.');
+}
+
 async function currentUser(req) { return users().findOne({ _id: new ObjectId(req.user.id) }); }
 registerFinanceRoutes({ app, getDb: () => db, auth, roles, audit, currentUser });
 function session(res, user) {
@@ -276,15 +297,13 @@ app.post('/api/support/chats/:customerId/ai-answer', auth, roles('manager'), rat
   const thread = await supportChats().findOne({ _id: customerId });
   if (!thread?.messages?.length) return res.status(400).json({ error: 'There are no customer messages to answer yet.' });
   try {
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-3.8-flash', systemInstruction: 'You are a Kredia customer-support assistant writing on behalf of the Kredia support team. Answer politely and clearly using only the conversation context. Use RWF where relevant. Never promise loan approval, disbursement or guaranteed rates. Never ask for passwords, PINs, full card numbers or one-time codes. For account-specific or regulated decisions, say authorized staff must confirm. Do not invent account data or policies. Do not mention AI, Gemini, automation or that this reply was generated.' });
-    const history = thread.messages.slice(-16).map(m => `${m.senderRole === 'customer' ? 'Customer' : 'Kredia support'}: ${String(m.text || '').slice(0, 2000)}`).join('\n');
-    const result = await model.generateContent('Write the next support reply to this conversation.\n\n' + history);
-    const reply = result.response.text().trim();
+    const history = thread.messages.slice(-16).map(m => `${m.senderRole === 'customer' ? 'Customer' : 'Kredia support'}: ${String(m.text || '').slice(0, 2000)}`).join('\\n');
+    const generated = await generateKrediaGeminiText('Write the next support reply to this conversation.\\n\\n' + history, 'You are a Kredia customer-support assistant writing on behalf of the Kredia support team. Answer politely and clearly using only the conversation context. Use RWF where relevant. Never promise loan approval, disbursement or guaranteed rates. Never ask for passwords, PINs, full card numbers or one-time codes. For account-specific or regulated decisions, say authorized staff must confirm. Do not invent account data or policies. Do not mention AI, Gemini, automation or that this reply was generated.');
+    const reply = generated.text;
     if (!reply) throw new Error('Gemini returned an empty response.');
     const item = { id: new ObjectId().toString(), senderId: req.user.id, senderName: 'Kredia Support', senderRole: 'manager', text: reply.slice(0, 4000), sentAt: new Date(), aiAssisted: true };
     await supportChats().updateOne({ _id: customerId }, { $set: { updatedAt: new Date(), lastMessage: item.text, unreadForCustomer: true, unreadForManager: false }, $push: { messages: item } });
-    await audit(await currentUser(req), 'support.ai_reply_sent', 'support_chat', customerId, { model: process.env.GEMINI_MODEL || 'gemini-3.8-flash' });
+    await audit(await currentUser(req), 'support.ai_reply_sent', 'support_chat', customerId, { model: generated.model });
     res.status(201).json({ thread: await supportChats().findOne({ _id: customerId }), message: 'Reply sent.' });
   } catch (error) { console.error('Kredia support Gemini error:', error.message); res.status(502).json({ error: 'Gemini could not prepare a reply. Please try again or respond manually.' }); }
 });
@@ -507,11 +526,8 @@ app.post('/api/projects/:id/ai-guide', auth, roles('customer'), rateLimit({windo
   const question=String(req.body?.message||"Give me today's practical action plan.").trim().slice(0,3000);
   const history=(project.aiHistory||[]).slice(-12).map(m=>(m.role==='user'?'Customer':'Kredia AI')+': '+String(m.text||'').slice(0,1800)).join('\n');
   try{
-    const genAI=new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model=genAI.getGenerativeModel({model:process.env.GEMINI_MODEL||'gemini-3.8-flash',systemInstruction:'You are Kredia Project Coach, an encouraging and practical day-to-day small-business startup mentor for a customer in Rwanda. Use RWF and realistic Rwanda context unless told otherwise. Help turn the selected project into a viable business through specific daily actions, low-cost experiments, customer discovery, pricing, operations, record keeping, marketing, cash flow and risk awareness. Always tailor guidance to this exact project and its stage. Give a short Today plan with 3-5 numbered actions, explain how to do each, suggest a measurable result, and end with one next question. Be honest about uncertainty; never guarantee profit, funding or loan approval. Do not give binding legal, tax or regulated financial advice; direct users to qualified local professionals for those matters. Never ask for passwords, PINs, OTPs or full card details. Do not claim to perform real-world actions on the customer behalf.'});
-    const context='SELECTED CUSTOMER PROJECT\nName: '+project.name+'\nBusiness type: '+project.businessType+'\nDescription: '+project.description+'\nStage: '+project.stage+'\nGoals: '+(project.goals||'Not specified')+'\nBudget RWF: '+project.budget+'\nLocation: '+project.location+'\nRecent activity: '+(project.activity||[]).slice(-8).map(a=>a.note).join(' | ')+'\n\nRECENT COACHING HISTORY\n'+history+'\n\nCUSTOMER REQUEST\n'+question;
-    const result=await model.generateContent(context);
-    const reply=result.response.text().trim();if(!reply)throw new Error('Empty AI response');
+    const generated=await generateKrediaGeminiText('PROJECT DETAILS\\n'+JSON.stringify(context)+'\\n\\nCUSTOMER REQUEST\\n'+message,'You are Kredia Project Coach, an encouraging and practical day-to-day small-business startup mentor for a customer in Rwanda. Use RWF and realistic Rwanda context unless told otherwise. Help turn the selected project into a viable business through specific daily actions, low-cost experiments, customer discovery, pricing, operations, record keeping, marketing, cash flow and risk awareness. Always tailor guidance to this exact project and its stage. Give a short Today plan with 3-5 numbered actions, explain how to do each, suggest a measurable result, and end with one next question. Be honest about uncertainty; never guarantee profit, funding or loan approval. Do not give binding legal, tax or regulated financial advice; direct users to qualified local professionals for those matters. Never ask for passwords, PINs, OTPs or full card details. Do not claim to perform real-world actions on the customer behalf.');
+    const reply=generated.text;if(!reply)throw new Error('Empty AI response');
     const now=new Date(),aiHistory=[...(project.aiHistory||[]),{role:'user',text:question,createdAt:now},{role:'assistant',text:reply,createdAt:now}].slice(-40);
     await customerProjects().updateOne({_id:project._id,userId:req.user.id},{$set:{aiHistory,updatedAt:now},$push:{activity:{$each:[{note:'AI coaching session: '+question.slice(0,180),createdAt:now}],$slice:-100}}});
     await audit(await currentUser(req),'project.ai_guidance','customer_project',project._id,{model:process.env.GEMINI_MODEL||'gemini-3.8-flash'});
@@ -524,10 +540,8 @@ app.post('/api/ai/chat', auth, rateLimit({ windowMs: 60 * 1000, limit: 12 }), as
   if (!prompt || prompt.length > 3000) return res.status(400).json({ error: 'Write a question of up to 3,000 characters.' });
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'Kredia AI is not configured yet. The administrator must add GEMINI_API_KEY to the backend environment.' });
   try {
-    const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-    const model = genAI.getGenerativeModel({ model: process.env.GEMINI_MODEL || 'gemini-3.8-flash', systemInstruction: 'You are Kredia AI, a careful financial education and small-business planning assistant. Help users brainstorm realistic startup ideas, plan budgets, track cash flow, understand loan repayment concepts, compare scenarios, and build responsible savings habits. Ask clarifying questions when needed. Use RWF when the user is in Rwanda unless they specify another currency. Explain assumptions and calculations. Never guarantee profit, promise credit approval, request passwords, PINs or full card details, make binding lending decisions, or present yourself as a licensed financial, tax or legal professional. Encourage users to confirm loan terms with authorized staff and seek qualified local advice for high-stakes decisions. Do not claim access to the user account or loan records.' });
-    const result = await model.generateContent(prompt);
-    res.json({ reply: result.response.text() });
+    const generated = await generateKrediaGeminiText(prompt, 'You are Kredia AI, a careful financial education and small-business planning assistant. Help users brainstorm realistic startup ideas, plan budgets, track cash flow, understand loan repayment concepts, compare scenarios, and build responsible savings habits. Ask clarifying questions when needed. Use RWF when the user is in Rwanda unless they specify another currency. Explain assumptions and calculations. Never guarantee profit, promise credit approval, request passwords, PINs or full card details, make binding lending decisions, or present yourself as a licensed financial, tax or legal professional. Encourage users to confirm loan terms with authorized staff and seek qualified local advice for high-stakes decisions. Do not claim access to the user account or loan records.');
+    res.json({ reply: generated.text, model: generated.model });
   } catch (e) { console.error('Gemini error:', e.message); res.status(502).json({ error: 'Kredia AI could not respond right now. Please try again.' }); }
 });
 
