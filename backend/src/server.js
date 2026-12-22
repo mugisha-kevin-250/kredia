@@ -162,11 +162,13 @@ app.use('/api', (req, res, next) => {
 
 app.post('/api/auth/register', rateLimit({ windowMs: 60 * 60 * 1000, limit: 8 }), async (req, res) => {
   const { name, email, password, phone } = req.body || {};
-  if (!name?.trim() || !/^\S+@\S+\.\S+$/.test(email || '') || (password || '').length < 10) return res.status(400).json({ error: 'Enter your name, a valid email and a password of at least 10 characters.' });
+  const phoneValue = String(phone || '').trim();
+  const phoneDigits = phoneValue.replace(/\D/g, '');
+  if (!name?.trim() || !/^\S+@\S+\.\S+$/.test(email || '') || (password || '').length < 10 || phoneDigits.length < 9 || phoneDigits.length > 15) return res.status(400).json({ error: 'Enter your full name, a valid email, a phone number and a password of at least 10 characters.' });
   const normalized = email.toLowerCase().trim();
   if (await users().findOne({ email: normalized })) return res.status(409).json({ error: 'An account with this email already exists.' });
   const code = String(randomInt(100000, 1000000));
-  const pending = { name: name.trim(), email: normalized, phone: String(phone || '').slice(0, 30), passwordHash: await bcrypt.hash(password, 12), codeHash: createHash('sha256').update(code).digest('hex'), expiresAt: new Date(Date.now()+10*60*1000), attempts: 0, createdAt: new Date() };
+  const pending = { name: name.trim(), email: normalized, phone: phoneValue.slice(0, 30), passwordHash: await bcrypt.hash(password, 12), codeHash: createHash('sha256').update(code).digest('hex'), expiresAt: new Date(Date.now()+10*60*1000), attempts: 0, createdAt: new Date() };
   await pendingRegistrations().updateOne({ email: normalized }, { $set: pending }, { upsert: true });
   const sent = await sendMailjetEmail({ to: normalized, name: pending.name, subject: 'Verify your Kredia email', text: `Your Kredia verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this email.`, html: `<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto"><h2>Verify your email</h2><p>Use this one-time code to finish creating your Kredia account:</p><p style="font-size:30px;font-weight:800;letter-spacing:8px">${code}</p><p>This code expires in 10 minutes. Never share it with anyone.</p></div>` });
   if (!sent) { await pendingRegistrations().deleteOne({ email: normalized }); return res.status(503).json({ error: 'We could not send the verification email. Please check the bank email service or try again later.' }); }
