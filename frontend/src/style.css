@@ -221,3 +221,44 @@
  .app-shell .loan-info span,.app-shell .loan-info small{font-size:11px}
  .app-shell .status{font-size:10px}
 }
+
+/* Kredia AI: high-contrast, comfortable reading sizes */
+.app-shell .ai-layout{grid-template-columns:minmax(230px,280px) minmax(0,1fr);gap:20px;max-width:1200px}
+.app-shell .ai-aside{padding:24px;background:#101f3b}
+.app-shell .ai-aside h3{font-size:20px;line-height:1.45;color:#fff}
+.app-shell .ai-aside p{font-size:14px;line-height:1.8;color:#e2e8f0}
+.app-shell .ai-aside .suggestion{font-size:13px;line-height:1.55;color:#fff;padding:13px;background:#1b3154;border-color:#49617f}
+.app-shell .ai-aside .suggestion:hover{background:#28456e;border-color:#75e0bd}
+.app-shell .chat-panel{min-height:620px;border-color:#d9e0e9;box-shadow:0 8px 28px #1424430b}
+.app-shell .chat-head{padding:18px 20px}
+.app-shell .chat-head b{font-size:15px;color:#101828}
+.app-shell .chat-head small{font-size:12px;color:#475569}
+.app-shell .powered{font-size:11px;color:#475569}
+.app-shell .chat-messages{padding:24px;gap:17px;max-height:560px}
+.app-shell .chat-messages .bubble{max-width:92%;font-size:15px;line-height:1.85;font-weight:450;color:#111827}
+.app-shell .chat-messages .bubble>div{padding:16px 18px;border-radius:13px;background:#f1f4f8;color:#111827}
+.app-shell .chat-messages .bubble.assistant>div{color:#111827}
+.app-shell .chat-messages .bubble.user>div{background:#142443;color:#fff}
+.app-shell .chat-messages .bubble.assistant svg{color:#087a5a}
+.app-shell .chat-messages .typing{font-size:13px;color:#334155}
+.app-shell .chat-input{padding:16px;gap:10px}
+.app-shell .chat-input input{font-size:15px;min-height:48px;color:#111827;background:#fff;border-color:#cbd5e1}
+.app-shell .chat-input input::placeholder{color:#64748b;opacity:1}
+.app-shell .chat-input .send{min-width:48px;min-height:48px}
+.app-shell .chat-disclaimer{font-size:11px;line-height:1.6;color:#475569;padding:0 17px 15px}
+@media(max-width:850px){
+ .app-shell .ai-layout{grid-template-columns:1fr}
+ .app-shell .ai-aside{display:block}
+ .app-shell .ai-aside .suggestion{font-size:13px;margin-top:9px}
+ .app-shell .chat-panel{min-height:560px}
+ .app-shell .chat-messages{padding:16px;max-height:460px}
+ .app-shell .chat-messages .bubble{max-width:96%;font-size:14px}
+}
+@media(max-width:640px){
+ .app-shell .chat-head{padding:14px}
+ .app-shell .chat-messages{padding:13px;gap:12px}
+ .app-shell .chat-messages .bubble{font-size:14px;line-height:1.75}
+ .app-shell .chat-messages .bubble>div{padding:13px}
+ .app-shell .chat-input input{font-size:14px}
+ .app-shell .chat-disclaimer{font-size:10px}
+}
