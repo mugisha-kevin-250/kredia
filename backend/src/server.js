@@ -122,7 +122,7 @@ async function generateKrediaGeminiText(prompt, systemInstruction) {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not configured on the Kredia backend.');
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   const configured = String(process.env.GEMINI_MODEL || '').trim();
-  const models = [...new Set([configured, 'gemini-2.5-flash', 'gemini-2.0-flash'].filter(Boolean))];
+  const models = [...new Set([configured, 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))];
   let lastError;
   for (const modelName of models) {
     try {
