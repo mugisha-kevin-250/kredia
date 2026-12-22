@@ -393,6 +393,7 @@ app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, r
   }
   const existingLoan = await loans().findOne({ _id: new ObjectId(req.params.id) });
   if (!existingLoan) return res.status(404).json({ error: 'Loan not found.' });
+  if (status === 'approved' && (!Number.isFinite(Number(existingLoan.annualInterestRate)) || Number(existingLoan.annualInterestRate) < 0 || !Number.isInteger(Number(existingLoan.termMonths)) || Number(existingLoan.termMonths) < 1 || Number(existingLoan.termMonths) > 60)) return res.status(409).json({ error: 'Set the bank-confirmed interest rate and repayment period before approving this loan.' });
   if (['approved','rejected','closed'].includes(existingLoan.status)) {
     return res.status(409).json({ error: 'This application has a final decision and cannot be changed from this screen.' });
   }
@@ -539,8 +540,8 @@ app.post('/api/ai/chat', auth, rateLimit({ windowMs: 60 * 1000, limit: 12 }), as
   if (!prompt || prompt.length > 3000) return res.status(400).json({ error: 'Write a question of up to 3,000 characters.' });
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'Kredia AI is not configured yet. The administrator must add GEMINI_API_KEY to the backend environment.' });
   try {
-    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12).map(item => `${item?.role === 'assistant' ? 'Kredia AI' : 'Customer'}: ${String(item?.text || '').slice(0, 1800)}`).join('\\n') : '';
-    const fullPrompt = (history ? 'RECENT CONVERSATION\\n' + history + '\\n\\n' : '') + 'LATEST CUSTOMER MESSAGE\\n' + prompt;
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12).map(item => \`\${item?.role === 'assistant' ? 'Kredia AI' : 'Customer'}: \${String(item?.text || '').slice(0, 1800)}\`).join('\n') : '';
+    const fullPrompt = (history ? 'RECENT CONVERSATION\n' + history + '\n\n' : '') + 'LATEST CUSTOMER MESSAGE\n' + prompt;
     const generated = await generateKrediaGeminiText(fullPrompt, 'You are Kredia AI, a careful financial education and small-business planning assistant for people in Rwanda. Help users brainstorm realistic startup ideas, plan budgets, track cash flow, understand loan repayment concepts, compare scenarios, and build responsible savings habits. If a user says they want to start a business, respond warmly, ask about their budget, location, skills and preferred business type, and offer practical low-cost next steps. Use RWF unless another currency is specified. Explain assumptions and calculations. Never guarantee profit, promise credit approval, request passwords, PINs or full card details, make binding lending decisions, or present yourself as a licensed financial, tax or legal professional. Encourage users to confirm loan terms with authorized staff and seek qualified local advice for high-stakes decisions. Do not claim access to the user account or loan records.');
     res.json({ reply: generated.text, model: generated.model });
   } catch (e) { console.error('Gemini error:', e.message); res.status(502).json({ error: 'Kredia AI could not respond right now. Please try again.' }); }
