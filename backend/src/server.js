@@ -360,9 +360,9 @@ app.post('/api/loans', auth, upload.array('documents', 5), async (req, res) => {
   const { type, amount, purpose, termMonths, monthlyIncome, businessName, neededBy } = req.body || {};
   const n = Number(amount), term = Number(termMonths), income = Number(monthlyIncome);
   const requestedDateText = String(neededBy || '').trim();
-  const requestedDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(requestedDateText) ? new Date(requestedDateText + 'T00:00:00.000Z') : null;
+  const requestedDate = /^\d{4}-\d{2}-\d{2}$/.test(requestedDateText) ? new Date(requestedDateText + 'T00:00:00.000Z') : null;
   const todayUtc = new Date(); todayUtc.setUTCHours(0, 0, 0, 0);
-  if (!['personal','business','education','emergency'].includes(type) || !Number.isFinite(n) || n < 50000 || n > 100000000 || !Number.isInteger(term) || term < 1 || term > 60 || !purpose?.trim() || !Number.isFinite(income) || income < 0 || !requestedDate || Number.isNaN(requestedDate.getTime()) || requestedDate < todayUtc) return res.status(400).json({ error: 'Check the loan details and choose a valid date when you need the funds.' });
+  if (!['personal','business','education','emergency'].includes(type) || !Number.isFinite(n) || n < 50000 || n > 100000000 || !Number.isInteger(term) || term < 1 || term > 60 || !purpose?.trim() || !Number.isFinite(income) || income < 0 || !requestedDate || Number.isNaN(requestedDate.getTime()) || requestedDate.toISOString().slice(0, 10) !== requestedDateText || requestedDate < todayUtc) return res.status(400).json({ error: 'Check the loan details and choose a valid date when you need the funds.' });
   const applicant = await currentUser(req), files = req.files || [];
   if (files.some(file => !validDocumentSignature(file))) return res.status(400).json({ error: 'One of the uploaded files is not a valid PDF, JPG, PNG or WEBP document.' });
   const doc = { userId: req.user.id, applicantName: applicant?.name || '', applicantEmail: applicant?.email || req.user.email, applicantPhone: applicant?.phone || '', neededBy: requestedDate, type, amount: n, purpose: purpose.trim().slice(0, 1000), termMonths: term, monthlyIncome: income, businessName: String(businessName || '').slice(0, 120), status: 'submitted', staffNote: '', documentIds: [], createdAt: new Date(), updatedAt: new Date() };
