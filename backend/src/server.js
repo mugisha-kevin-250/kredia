@@ -122,18 +122,27 @@ async function generateKrediaGeminiText(prompt, systemInstruction) {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not configured on the Kredia backend.');
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
   const configured = String(process.env.GEMINI_MODEL || '').trim();
-  const models = [...new Set([configured, 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))];
+  // Try several currently supported Gemini 3 models. Temporary 503/429 capacity
+  // errors are retried briefly before moving to the next model.
+  const models = [...new Set([configured, 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))];
   let lastError;
   for (const modelName of models) {
-    try {
-      const model = genAI.getGenerativeModel({ model: modelName, systemInstruction });
-      const result = await model.generateContent(prompt);
-      const responseText = result.response.text().trim();
-      if (!responseText) throw new Error('Gemini returned an empty response.');
-      return { text: responseText, model: modelName };
-    } catch (error) {
-      lastError = error;
-      console.error('Kredia Gemini model failed:', modelName, error.message);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const model = genAI.getGenerativeModel({ model: modelName, systemInstruction });
+        const result = await model.generateContent(prompt);
+        const responseText = result.response.text().trim();
+        if (!responseText) throw new Error('Gemini returned an empty response.');
+        console.log('Kredia Gemini response generated:', modelName);
+        return { text: responseText, model: modelName };
+      } catch (error) {
+        lastError = error;
+        const message = String(error?.message || error);
+        console.error('Kredia Gemini model failed:', modelName, 'attempt', attempt + 1, message);
+        const transient = /503|429|high demand|temporar|rate.?limit|unavailable/i.test(message);
+        if (!transient || attempt === 1) break;
+        await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
+      }
     }
   }
   throw lastError || new Error('No Gemini model was available.');
@@ -346,29 +355,20 @@ app.get('/api/dashboard', auth, async (req, res) => {
   res.json({ loans: loanList.map(l => ({ ...l, id: l._id.toString(), _id: undefined })), documentCount: docCount, pendingDocuments: pendingDocs, customers: usersCount });
 });
 app.post('/api/loans', auth, upload.array('documents', 5), async (req, res) => {
-  const { type, amount, purpose, termMonths, monthlyIncome, businessName } = req.body || {};
+  const { type, amount, purpose, termMonths, monthlyIncome, businessName, neededBy } = req.body || {};
   const n = Number(amount), term = Number(termMonths), income = Number(monthlyIncome);
-  if (!['personal','business','education','emergency'].includes(type) || !Number.isFinite(n) || n < 50000 || n > 100000000 || !Number.isInteger(term) || term < 1 || term > 60 || !purpose?.trim() || !Number.isFinite(income) || income < 0) return res.status(400).json({ error: 'Check the loan details and try again.' });
+  const requestedDateText = String(neededBy || '').trim();
+  const requestedDate = /^\\d{4}-\\d{2}-\\d{2}$/.test(requestedDateText) ? new Date(requestedDateText + 'T00:00:00.000Z') : null;
+  const todayUtc = new Date(); todayUtc.setUTCHours(0, 0, 0, 0);
+  if (!['personal','business','education','emergency'].includes(type) || !Number.isFinite(n) || n < 50000 || n > 100000000 || !Number.isInteger(term) || term < 1 || term > 60 || !purpose?.trim() || !Number.isFinite(income) || income < 0 || !requestedDate || Number.isNaN(requestedDate.getTime()) || requestedDate < todayUtc) return res.status(400).json({ error: 'Check the loan details and choose a valid date when you need the funds.' });
   const applicant = await currentUser(req), files = req.files || [];
   if (files.some(file => !validDocumentSignature(file))) return res.status(400).json({ error: 'One of the uploaded files is not a valid PDF, JPG, PNG or WEBP document.' });
-  const doc = { userId: req.user.id, applicantName: applicant?.name || '', applicantEmail: req.user.email, type, amount: n, purpose: purpose.trim().slice(0, 1000), termMonths: term, monthlyIncome: income, businessName: String(businessName || '').slice(0, 120), status: 'submitted', staffNote: '', documentIds: [], createdAt: new Date(), updatedAt: new Date() };
+  const doc = { userId: req.user.id, applicantName: applicant?.name || '', applicantEmail: applicant?.email || req.user.email, applicantPhone: applicant?.phone || '', neededBy: requestedDate, type, amount: n, purpose: purpose.trim().slice(0, 1000), termMonths: term, monthlyIncome: income, businessName: String(businessName || '').slice(0, 120), status: 'submitted', staffNote: '', documentIds: [], createdAt: new Date(), updatedAt: new Date() };
   const result = await loans().insertOne(doc);
   if (files.length) { const records = files.map(file => ({ userId: req.user.id, ownerEmail: req.user.email, loanId: result.insertedId.toString(), kind: String(req.body.documentKind || 'loan_supporting').slice(0,50), originalName: file.originalname.replace(/[\\/]/g, '_').slice(0, 160), mimeType: file.mimetype, size: file.size, data: file.buffer, status: 'pending', uploadedAt: new Date(), reviewedAt: null, reviewer: null, reviewNote: '' })); const inserted = await documents().insertMany(records); doc.documentIds = Object.values(inserted.insertedIds).map(id => id.toString()); await loans().updateOne({ _id: result.insertedId }, { $set: { documentIds: doc.documentIds } }); }
   await audit(applicant, 'loan.submitted', 'loan', result.insertedId, { documents: files.length });
   res.status(201).json({ loan: { ...doc, id: result.insertedId.toString() }, uploadedDocuments: files.length });
 });
-app.patch('/api/loans/:id/terms', auth, roles('manager'), async (req, res) => {
-  if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
-  const rate = Number(req.body?.annualInterestRate), term = Number(req.body?.termMonths);
-  if (!Number.isFinite(rate) || rate < 0 || rate > 100 || !Number.isInteger(term) || term < 1 || term > 60) return res.status(400).json({ error: 'Enter a valid annual interest rate (0–100%) and repayment period (1–60 months).' });
-  const existing = await loans().findOne({ _id: new ObjectId(req.params.id) });
-  if (!existing) return res.status(404).json({ error: 'Loan not found.' });
-  const update = { annualInterestRate: rate, termMonths: term, termsSetBy: req.user.email, termsSetAt: new Date(), updatedAt: new Date() };
-  const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: update }, { returnDocument: 'after' });
-  await audit(await currentUser(req), 'loan.terms_set', 'loan', req.params.id, { annualInterestRate: rate, termMonths: term });
-  res.json({ loan: result });
-});
-
 app.patch('/api/loans/:id/terms', auth, roles('manager'), async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid loan ID.' });
   const rate = Number(req.body?.annualInterestRate), term = Number(req.body?.termMonths);
@@ -393,9 +393,6 @@ app.patch('/api/loans/:id/status', auth, roles('staff','manager'), async (req, r
   if (!existingLoan) return res.status(404).json({ error: 'Loan not found.' });
   if (['approved','rejected','closed'].includes(existingLoan.status)) {
     return res.status(409).json({ error: 'This application has a final decision and cannot be changed from this screen.' });
-  }
-  if (status === 'approved' && existingLoan.status !== 'recommended_for_approval') {
-    return res.status(409).json({ error: 'A loan officer must first recommend this application before a manager can approve it.' });
   }
   const note = String(staffNote || '').slice(0, 1500);
   const result = await loans().findOneAndUpdate({ _id: new ObjectId(req.params.id) }, { $set: { status, staffNote: note, updatedAt: new Date(), reviewedBy: req.user.email, finalDecisionBy: ['approved','rejected'].includes(status) ? req.user.email : null } }, { returnDocument: 'after' });
@@ -540,7 +537,9 @@ app.post('/api/ai/chat', auth, rateLimit({ windowMs: 60 * 1000, limit: 12 }), as
   if (!prompt || prompt.length > 3000) return res.status(400).json({ error: 'Write a question of up to 3,000 characters.' });
   if (!process.env.GEMINI_API_KEY) return res.status(503).json({ error: 'Kredia AI is not configured yet. The administrator must add GEMINI_API_KEY to the backend environment.' });
   try {
-    const generated = await generateKrediaGeminiText(prompt, 'You are Kredia AI, a careful financial education and small-business planning assistant. Help users brainstorm realistic startup ideas, plan budgets, track cash flow, understand loan repayment concepts, compare scenarios, and build responsible savings habits. Ask clarifying questions when needed. Use RWF when the user is in Rwanda unless they specify another currency. Explain assumptions and calculations. Never guarantee profit, promise credit approval, request passwords, PINs or full card details, make binding lending decisions, or present yourself as a licensed financial, tax or legal professional. Encourage users to confirm loan terms with authorized staff and seek qualified local advice for high-stakes decisions. Do not claim access to the user account or loan records.');
+    const history = Array.isArray(req.body?.history) ? req.body.history.slice(-12).map(item => `${item?.role === 'assistant' ? 'Kredia AI' : 'Customer'}: ${String(item?.text || '').slice(0, 1800)}`).join('\\n') : '';
+    const fullPrompt = (history ? 'RECENT CONVERSATION\\n' + history + '\\n\\n' : '') + 'LATEST CUSTOMER MESSAGE\\n' + prompt;
+    const generated = await generateKrediaGeminiText(fullPrompt, 'You are Kredia AI, a careful financial education and small-business planning assistant for people in Rwanda. Help users brainstorm realistic startup ideas, plan budgets, track cash flow, understand loan repayment concepts, compare scenarios, and build responsible savings habits. If a user says they want to start a business, respond warmly, ask about their budget, location, skills and preferred business type, and offer practical low-cost next steps. Use RWF unless another currency is specified. Explain assumptions and calculations. Never guarantee profit, promise credit approval, request passwords, PINs or full card details, make binding lending decisions, or present yourself as a licensed financial, tax or legal professional. Encourage users to confirm loan terms with authorized staff and seek qualified local advice for high-stakes decisions. Do not claim access to the user account or loan records.');
     res.json({ reply: generated.text, model: generated.model });
   } catch (e) { console.error('Gemini error:', e.message); res.status(502).json({ error: 'Kredia AI could not respond right now. Please try again.' }); }
 });
