@@ -120,32 +120,24 @@ function auth(req, res, next) {
 function roles(...allowed) { return (req, res, next) => allowed.includes(req.user.role) ? next() : res.status(403).json({ error: 'You do not have permission to do that.' }); }
 async function generateKrediaGeminiText(prompt, systemInstruction) {
   if (!process.env.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not configured on the Kredia backend.');
+  // Use Google's currently recommended lightweight model. Avoid a long chain of
+  // deprecated/busy model fallbacks, which made each customer request wait minutes.
+  const modelName = 'gemini-3.5-flash-lite';
   const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
-  const configured = String(process.env.GEMINI_MODEL || '').trim();
-  // Try several currently supported Gemini 3 models. Temporary 503/429 capacity
-  // errors are retried briefly before moving to the next model.
-  const models = [...new Set([configured, 'gemini-3.7-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))];
-  let lastError;
-  for (const modelName of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const model = genAI.getGenerativeModel({ model: modelName, systemInstruction });
-        const result = await model.generateContent(prompt);
-        const responseText = result.response.text().trim();
-        if (!responseText) throw new Error('Gemini returned an empty response.');
-        console.log('Kredia Gemini response generated:', modelName);
-        return { text: responseText, model: modelName };
-      } catch (error) {
-        lastError = error;
-        const message = String(error?.message || error);
-        console.error('Kredia Gemini model failed:', modelName, 'attempt', attempt + 1, message);
-        const transient = /503|429|high demand|temporar|rate.?limit|unavailable/i.test(message);
-        if (!transient || attempt === 1) break;
-        await new Promise(resolve => setTimeout(resolve, 700 * (attempt + 1)));
-      }
-    }
+  const model = genAI.getGenerativeModel({ model: modelName, systemInstruction });
+  let timeoutId;
+  try {
+    const timeout = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => reject(new Error('Kredia AI timed out after 18 seconds.')), 18000);
+    });
+    const result = await Promise.race([model.generateContent(prompt), timeout]);
+    const responseText = result.response.text().trim();
+    if (!responseText) throw new Error('Gemini returned an empty response.');
+    console.log('Kredia Gemini response generated:', modelName);
+    return { text: responseText, model: modelName };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
-  throw lastError || new Error('No Gemini model was available.');
 }
 
 async function currentUser(req) { return users().findOne({ _id: new ObjectId(req.user.id) }); }
@@ -257,8 +249,7 @@ app.delete('/api/announcements/:id', auth, roles('manager'), async (req, res) =>
   if (!ObjectId.isValid(req.params.id)) return res.status(400).json({ error: 'Invalid announcement.' });
   const result = await announcements().deleteOne({ _id: new ObjectId(req.params.id) });
   if (!result.deletedCount) return res.status(404).json({ error: 'Announcement not found.' });
-  await audit(await currentUser(req), 'announcement.deleted', 'announcement', req.params.id);
-  res.json({ ok: true });
+  await audit(await currentUser(req), 'announcement.deleted', 'announcement', req.params.id);  res.json({ ok: true });
 });
 
 app.get('/api/support/chat', auth, async (req, res) => {
@@ -517,8 +508,7 @@ app.patch('/api/projects/:id', auth, roles('customer'), async (req,res) => {
   else {const result=await customerProjects().findOneAndUpdate({_id:new ObjectId(req.params.id),userId:req.user.id},{$set:update},{returnDocument:'after'});if(!result)return res.status(404).json({error:'Project not found.'});}
   const saved=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
   res.json({project:{...saved,id:saved._id.toString(),_id:undefined}});
-});
-app.post('/api/projects/:id/ai-guide', auth, roles('customer'), rateLimit({windowMs:60*1000,limit:15}), async (req,res) => {
+});app.post('/api/projects/:id/ai-guide', auth, roles('customer'), rateLimit({windowMs:60*1000,limit:15}), async (req,res) => {
   if(!ObjectId.isValid(req.params.id))return res.status(400).json({error:'Invalid project.'});
   if(!process.env.GEMINI_API_KEY)return res.status(503).json({error:'Kredia AI is not configured. The administrator must add GEMINI_API_KEY to the backend environment.'});
   const project=await customerProjects().findOne({_id:new ObjectId(req.params.id),userId:req.user.id});
